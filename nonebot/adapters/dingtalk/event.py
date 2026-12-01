@@ -102,6 +102,7 @@ class SubscriptionEvent(NoticeEvent):
 
 
 class CardCallbackEvent(ConversationEvent, NoticeEvent):
+    event_id: str | None = None
     out_track_id: str
     action_ids: list[str]
     params: dict[str, Any]
@@ -163,6 +164,7 @@ def parse_event(frame: StreamFrame, self_id: str) -> Event | None:
         )
         return CardCallbackEvent(
             self_id=self_id,
+            event_id=card.content.get("eventId"),
             sender=Sender(id=card.user_id),
             conversation=card.conversation(),
             out_track_id=card.out_track_id,

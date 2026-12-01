@@ -19,6 +19,110 @@ from nonebot.adapters.dingtalk.models.robot import Conversation, Sender
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
+    ("target", "path", "wire_target"),
+    [
+        ({"group_id": "cid"}, "groupMessages/send", {"openConversationId": "cid"}),
+        ({"user_ids": ["a", "b"]}, "oToMessages/batchSend", {"userIds": ["a", "b"]}),
+    ],
+)
+async def test_proactive_delivery(
+    driver_factory, monkeypatch, target, path, wire_target
+):
+    driver = driver_factory([])
+    bot = Bot(Adapter(driver), BotInfo(client_id="bot", client_secret="test"))
+    reply = {"processQueryKey": "sent"}
+    if "user_ids" in target:
+        reply["invalidStaffIdList"] = ["b"]
+
+    async def request(setup):
+        if setup.url.path.endswith("/accessToken"):
+            return Response(200, content=b'{"accessToken":"token","expireIn":7200}')
+        assert setup.url.path == f"/v1.0/robot/{path}"
+        assert setup.headers["x-acs-dingtalk-access-token"] == "token"
+        assert setup.json == {
+            **wire_target,
+            "robotCode": "bot",
+            "msgKey": "sampleText",
+            "msgParam": json.dumps({"content": "hi"}),
+        }
+        return Response(200, content=json.dumps(reply).encode())
+
+    monkeypatch.setattr(driver, "request", request)
+    assert (
+        await bot.call_api(
+            "send_message", **target, msg_key="sampleText", msg_param={"content": "hi"}
+        )
+        == reply
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "target",
+    [
+        {},
+        {"user_ids": "u"},
+        {"user_ids": []},
+        {"user_ids": ["a"] * 21},
+        {"group_id": "g", "user_ids": ["u"]},
+    ],
+)
+async def test_invalid_proactive_target(driver_factory, target):
+    driver = driver_factory([])
+    bot = Bot(Adapter(driver), BotInfo(client_id="bot", client_secret="test"))
+    with pytest.raises(ValueError, match="user_ids"):
+        await bot.call_api(
+            "send_message", **target, msg_key="sampleText", msg_param={"content": "hi"}
+        )
+    assert not driver.http_requests
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("target", "receipt", "valid"),
+    [
+        ({"user_ids": ["u"]}, {"flowControlledStaffIdList": ["u"]}, True),
+        ({"user_ids": ["u"]}, {}, False),
+        ({"group_id": "g"}, {"invalidStaffIdList": ["u"]}, False),
+        ({"group_id": "g"}, {"processQueryKey": 1}, False),
+    ],
+)
+async def test_proactive_receipt(driver_factory, monkeypatch, target, receipt, valid):
+    driver = driver_factory([])
+    bot = Bot(Adapter(driver), BotInfo(client_id="bot", client_secret="test"))
+
+    async def request(setup):
+        if setup.url.path.endswith("/accessToken"):
+            return Response(200, content=b'{"accessToken":"token","expireIn":7200}')
+        return Response(200, content=json.dumps(receipt).encode())
+
+    monkeypatch.setattr(driver, "request", request)
+    result = bot.call_api(
+        "send_message", **target, msg_key="sampleText", msg_param={"content": "hi"}
+    )
+    if valid:
+        assert await result == receipt
+    else:
+        with pytest.raises(StreamProtocolError, match="receipt"):
+            await result
+
+
+def test_missing_scope_diagnostics():
+    body = {
+        "code": "Forbidden.AccessDenied.AccessTokenPermissionDenied",
+        "accessdenieddetail": {"requiredScopes": ["AICard.Instance.Write"]},
+        "message": "sensitive detail",
+    }
+    error = NetworkFailure.from_response(
+        "/v1.0/card", Response(403, content=json.dumps(body).encode())
+    )
+    assert body["code"] in str(error)
+    assert "AICard.Instance.Write" in str(error)
+    assert "sensitive detail" not in str(error)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
     ("change", "content", "error"),
     [
         ({"self_id": "other"}, "reply", "different bot"),
@@ -120,8 +224,8 @@ async def test_card_reply(driver_factory, monkeypatch, kind, space, model, templ
                 {
                     "success": True,
                     "result": {
-                        "outTrackId": ids[-1],
-                        "deliverResults": [{"success": len(ids) == 1}],
+                        **({"outTrackId": ids[-1]} if len(ids) < 3 else {}),
+                        "deliverResults": [{"success": len(ids) != 2}],
                     },
                 }
             ).encode(),
@@ -134,6 +238,8 @@ async def test_card_reply(driver_factory, monkeypatch, kind, space, model, templ
     with pytest.raises(NetworkFailure, match="confirm card delivery"):
         await bot.send(event, Message(card))
     assert len(set(ids)) == 2
+    with pytest.raises(StreamProtocolError, match="outTrackId"):
+        await bot.send(event, card)
     assert tokens == [{"appKey": "bot", "appSecret": "test"}]
 
 

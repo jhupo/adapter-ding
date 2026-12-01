@@ -121,7 +121,10 @@ class Message(BaseMessage[MessageSegment]):
         segments = cls()
         if callback.msgtype == "richText":
             first_text = True
-            for item in content.get("richText", []):
+            items = content.get("richText")
+            if not isinstance(items, list):
+                return cls(Unknown(msgtype=callback.msgtype, content=content))
+            for item in items:
                 if not isinstance(item, dict):
                     continue
                 if isinstance(text := item.get("text"), str):

@@ -382,6 +382,7 @@ async def test_card_callback_has_no_session_reply(
                 "userId": "actor",
                 "content": json.dumps(
                     {
+                        "eventId": "first-click",
                         "a2uiEvent": {
                             "action": {
                                 "name": "submit_incident",
@@ -395,16 +396,21 @@ async def test_card_callback_has_no_session_reply(
     )
     invalid = json.loads(raw)
     invalid["data"]["userId"] = {}
-    driver = driver_factory([[json.dumps(invalid), raw, raw]])
+    retry = raw.replace('"messageId": "click"', '"messageId": "retry"')
+    another_click = retry.replace("first-click", "second-click")
+    driver = driver_factory(
+        [["bad frame", json.dumps(invalid), raw, retry, another_click]]
+    )
     adapter = Adapter(driver)
     monkeypatch.setattr("nonebot.adapters.dingtalk.adapter.handle_event", receive)
     async with driver._lifespan:
         with anyio.fail_after(2):
             await received.wait()
-            while len(driver.opened_ws[0].sent) < 3:
+            while len(driver.opened_ws[0].sent) < 4 or len(delivered) < 2:
                 await anyio.lowlevel.checkpoint()
     acks = [json.loads(raw_ack) for raw_ack in driver.opened_ws[0].sent]
-    ((bot, event),) = delivered
+    assert [event.event_id for _, event in delivered] == ["first-click", "second-click"]
+    bot, event = delivered[0]
     assert bot.adapter is adapter
     assert isinstance(event, CardCallbackEvent)
     assert (
@@ -413,7 +419,8 @@ async def test_card_callback_has_no_session_reply(
         event.context,
         event.sender.id,
     ) == ("card", "submit_incident", {"form": {"number": 3}}, "actor")
-    assert [json.loads(a["data"]) for a in acks] == [{}, {}, {}]
+    assert all(json.loads(a["data"]) == {} for a in acks)
+    assert [a["code"] for a in acks] == [500, 200, 200, 200]
     message = Message("done")
     with pytest.raises(ValueError, match="no session webhook"):
         await bot.send(event, message)

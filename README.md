@@ -99,7 +99,21 @@ await matcher.send(
 | 接收对话 | 接收机器人私聊及群聊 @ 消息，解析文本、富文本与附件引用。钉钉的群聊 @ 场景不推送语音、文件、视频。[接收消息](https://open.dingtalk.com/document/development/receive-message) |
 | 会话回复 | 在消息 matcher 中发送文本、创建并投递 A2UI 卡片。 |
 | 事件 | 机器人消息和卡片操作分别派发到对应的事件类。开放平台推送的订阅事件统一派发为 `SubscriptionEvent`，具体字段由钉钉对应事件定义。 |
-| 主动发送与消息管理 | 尚未实现主动指定会话发送、批量单聊、媒体消息发送、已读查询、撤回或 DING。[机器人 API 清单](https://open.dingtalk.com/document/development/robot-overview) |
+| 主动发送 | 支持群聊、一次 1–20 个 staffId 的单聊模板投递。可使用 Markdown、图片 URL 或已有 mediaId 等官方模板参数。[消息模板](https://open.dingtalk.com/document/development/robot-message-type) |
+| 消息管理 | 已读查询、消息撤回、DING 尚未实现。附件上传、下载由业务方处理。[机器人 API 清单](https://open.dingtalk.com/document/development/robot-overview) |
 | 已投递卡片 | 支持接收点击。使用 `bot.call_api("update_card", out_track_id=..., out_update_id=..., messages=..., flow_status=...)` 更新内容。流文字逐次更新数据模型，状态从 `INPUTTING` 推进至 `FINISH`。重试同一次更新时复用更新 ID 和请求内容。[机器人更新卡片](https://open.dingtalk.com/document/development/robot-update-aicard) |
 
 可运行示例位于 `examples/stream_bot`。进入该目录，按 `.env.example` 配置凭据，在已安装适配器的环境中运行 `python main.py`。
+
+### 主动发送
+
+```python
+receipt = await bot.call_api(
+    "send_message",
+    user_ids=["接收人的 staffId"],
+    msg_key="sampleText",
+    msg_param={"content": "处理完成"},
+)
+```
+
+群聊使用 `group_id=openConversationId` 替代 `user_ids`。批量单聊应检查回执中的 `invalidStaffIdList` 和 `flowControlledStaffIdList`，逐个判断无效或被限流的接收人，避免重发给已成功的成员。消息标识见 `processQueryKey`。[群聊发送](https://open.dingtalk.com/document/development/the-robot-sends-a-group-message) · [批量单聊](https://open.dingtalk.com/document/development/chatbots-send-one-on-one-chat-messages-in-batches)

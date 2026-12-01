@@ -30,6 +30,12 @@ def test_framework_message_validation_preserves_types():
     assert message[1].download_code == "ref"
 
 
+def test_invalid_rich_text_preserves_reference():
+    (seg,) = parse({"msgtype": "richText", "content": {"richText": None}})
+    assert isinstance(seg, Unknown)
+    assert seg.data["content"] == {"richText": None}
+
+
 def test_order_and_metadata(callbacks):
     parts = parse(callbacks["group"])
     assert [type(seg) for seg in parts] == [Text, Image, Text]

@@ -25,7 +25,7 @@ from nonebot.adapters import Bot as BaseBot
 
 from .bot import Bot
 from .config import Config
-from .event import parse_event
+from .event import CardCallbackEvent, parse_event
 from .exception import NetworkFailure, ReplyRejected, StreamProtocolError
 from .models.payload import OPEN_CONNECTION_PATH, FrameType, StreamProtocol, StreamTopic
 from .utils import DedupeRing, log
@@ -76,11 +76,9 @@ class Adapter(BaseAdapter):
                         timeout=REQUEST_TIMEOUT,
                     )
                 )
-                if response.status_code != 200 or not response.content:
-                    raise StreamProtocolError(
-                        f"Handshake failed (HTTP {response.status_code})"
-                    )
-                url = protocol.connection_url(response.content)
+                if response.status_code != 200:
+                    raise NetworkFailure.from_response(OPEN_CONNECTION_PATH, response)
+                url = protocol.connection_url(response.content or b"")
                 timeout = Timeout(total=None, connect=REQUEST_TIMEOUT, close=10)
                 async with self.websocket(Request("GET", url, timeout=timeout)) as ws:
                     self.bot_connect(bot)
@@ -93,6 +91,8 @@ class Adapter(BaseAdapter):
                 continue
             except WebSocketClosed as exc:
                 log("WARNING", f"Stream closed for {bot.self_id} (code={exc.code})")
+            except NetworkFailure as exc:
+                log("WARNING", f"Stream handshake failed for {bot.self_id}: {exc}")
             except Exception as exc:
                 log("WARNING", f"Stream error for {bot.self_id}: {type(exc).__name__}")
             await anyio.sleep(delay + secrets.randbelow(500) / 1000)
@@ -100,31 +100,82 @@ class Adapter(BaseAdapter):
 
     async def _receive(self, bot: Bot, ws: WebSocket, seen: DedupeRing) -> None:
         while True:
-            frame = StreamProtocol.decode(await ws.receive())
+            raw = await ws.receive()
+            try:
+                frame = StreamProtocol.decode(raw)
+            except StreamProtocolError:
+                log("WARNING", "Discarded malformed Stream frame.")
+                continue
             if frame.type == FrameType.SYSTEM:
                 if frame.topic == StreamTopic.PING:
                     await ws.send_text(frame.ack())
                 elif frame.topic == StreamTopic.DISCONNECT:
                     return
             elif frame.type in (FrameType.CALLBACK, FrameType.EVENT):
-                if frame.type == FrameType.CALLBACK and frame.message_id:
-                    await ws.send_text(frame.ack())
                 try:
                     event = parse_event(frame, bot.self_id)
                 except ValueError:
                     log("WARNING", f"Invalid {frame.type} {frame.message_id!r}")
-                    if frame.type == FrameType.EVENT and frame.message_id:
+                    if frame.message_id:
                         await ws.send_text(frame.ack(retry=True))
                     continue
-                if event is not None and not (
-                    frame.dedupe_key and seen.seen_or_record(frame.dedupe_key)
-                ):
+                key = frame.dedupe_key
+                if isinstance(event, CardCallbackEvent) and event.event_id:
+                    key = f"card-click:{(event.out_track_id, event.event_id)!r}"
+                if event is not None and not (key and seen.seen_or_record(key)):
                     self.driver.task_group.start_soon(handle_event, bot, event)
-                if frame.type == FrameType.EVENT and frame.message_id:
+                if frame.message_id:
                     await ws.send_text(frame.ack())
 
     @override
     async def _call_api(self, bot: BaseBot, api: str, **data: Any) -> Any:
+        if api == "send_message" and isinstance(bot, Bot):
+            group = data.get("group_id")
+            users = data.get("user_ids")
+            if (group is None) == (users is None):
+                raise ValueError("Specify exactly one of group_id or user_ids.")
+            if group is not None:
+                if not isinstance(group, str) or not group.strip():
+                    raise ValueError("group_id must be a non-empty conversation ID.")
+                path = "/v1.0/robot/groupMessages/send"
+                target = {"openConversationId": group}
+            else:
+                if (
+                    not isinstance(users, (list, tuple))
+                    or not 1 <= len(users) <= 20
+                    or not all(isinstance(user, str) and user.strip() for user in users)
+                ):
+                    raise ValueError("user_ids must contain 1 to 20 staff IDs.")
+                path = "/v1.0/robot/oToMessages/batchSend"
+                target = {"userIds": list(users)}
+            if (
+                not isinstance(data.get("msg_key"), str)
+                or not data["msg_key"]
+                or not isinstance(data.get("msg_param"), dict)
+            ):
+                raise ValueError(
+                    "Expected a message template key and parameter object."
+                )
+            receipt = await self.request_json(
+                path,
+                {
+                    **target,
+                    "robotCode": bot.self_id,
+                    "msgKey": data["msg_key"],
+                    "msgParam": json.dumps(data["msg_param"], ensure_ascii=False),
+                },
+                token=await bot.access_token(),
+            )
+            query_key = receipt.get("processQueryKey")
+            rejected_users = users is not None and any(
+                isinstance(receipt.get(field), list) and receipt[field]
+                for field in ("invalidStaffIdList", "flowControlledStaffIdList")
+            )
+            if not (
+                (isinstance(query_key, str) and query_key.strip()) or rejected_users
+            ):
+                raise StreamProtocolError("Invalid DingTalk proactive message receipt.")
+            return receipt
         if api == "update_card" and isinstance(bot, Bot):
             receipt = await self.request_json(
                 "/v1.0/card/ai/instances/update",
@@ -144,6 +195,9 @@ class Adapter(BaseAdapter):
             return receipt
         if api == "send_card" and isinstance(bot, Bot):
             target = data["target"]
+            kind, _, identifier = target.partition(".")
+            if kind not in ("im_group", "im_robot") or not identifier.strip():
+                raise ValueError("Invalid DingTalk card delivery target.")
             model = (
                 "imGroupOpenDeliverModel"
                 if target.startswith("im_group.")
@@ -181,6 +235,11 @@ class Adapter(BaseAdapter):
                 )
             ):
                 raise NetworkFailure("DingTalk did not confirm card delivery.")
+            if (
+                not isinstance(result.get("outTrackId"), str)
+                or not result["outTrackId"]
+            ):
+                raise StreamProtocolError("Card delivery receipt has no outTrackId.")
             return receipt
         if api != "send" or not isinstance(bot, Bot):
             raise ApiNotAvailable("dingtalk", api)
@@ -233,9 +292,7 @@ class Adapter(BaseAdapter):
             )
         )
         if not 200 <= response.status_code < 300:
-            raise NetworkFailure(
-                f"DingTalk {path} failed (HTTP {response.status_code})."
-            )
+            raise NetworkFailure.from_response(path, response)
         try:
             result = json.loads(response.content or b"null")
         except (UnicodeDecodeError, ValueError) as exc:
