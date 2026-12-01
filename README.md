@@ -90,7 +90,7 @@ await matcher.send(
 
 ### 接收按钮和表单
 
-适配器创建卡片时设置 `callbackType="STREAM"`。插件用 `on_type(CardCallbackEvent)` 接收点击，通过 `event.out_track_id` 定位卡片，`event.sender.id` 取得操作者。钉钉文档中的按钮 ID 和附加参数分别保存在 `event.action_ids` 和 `event.params`。当回调明确提供 `content.action.name` 和 `content.action.context` 时，可以通过 `event.action_name` 和 `event.context` 读取。完整内容见 `event.content`。A2UI 命名动作目前仅通过模拟回调验证。[官方卡片回调文档](https://open.dingtalk.com/document/development/event-callback-card)
+适配器创建卡片时设置 `callbackType="STREAM"`。插件用 `on_type(CardCallbackEvent)` 接收点击，通过 `event.out_track_id` 定位卡片，`event.sender.id` 取得操作者。钉钉文档中的按钮 ID 和附加参数分别保存在 `event.action_ids` 和 `event.params`。A2UI 按钮的命名动作位于 `content.a2uiEvent.action`。插件从 `event.action_name` 读取动作名，从 `event.context` 读取按钮提交的业务数据。完整内容见 `event.content`。[官方卡片回调文档](https://open.dingtalk.com/document/development/event-callback-card)
 
 ## 机器人能力范围
 

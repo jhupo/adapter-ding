@@ -7,7 +7,7 @@ from pydantic import Field, SecretStr
 from nonebot.adapters import Event as BaseEvent
 
 from .message import Message
-from .models.card import CardAction, CardCallback
+from .models.card import A2UIEvent, CardAction, CardCallback
 from .models.payload import FrameType, StreamFrame, StreamTopic
 from .models.robot import Conversation, RobotCallback, Sender
 
@@ -155,16 +155,12 @@ def parse_event(frame: StreamFrame, self_id: str) -> Event | None:
     if frame.topic == StreamTopic.CARD_CALLBACK:
         card = CardCallback.model_validate(frame.data)
         private = CardAction.model_validate(card.content.get("cardPrivateData", {}))
-        name = None
-        context = {}
-        action = card.content.get("action")
-        if (
-            isinstance(action, dict)
-            and isinstance(action.get("name"), str)
-            and action["name"]
-        ):
-            name = action["name"]
-            context = action.get("context", {})
+        envelope = card.content.get("a2uiEvent", {})
+        a2ui = (
+            A2UIEvent.model_validate_json(envelope)
+            if isinstance(envelope, str)
+            else A2UIEvent.model_validate(envelope)
+        )
         return CardCallbackEvent(
             self_id=self_id,
             sender=Sender(id=card.user_id),
@@ -173,7 +169,7 @@ def parse_event(frame: StreamFrame, self_id: str) -> Event | None:
             action_ids=private.action_ids,
             params=private.params,
             content=card.content,
-            action_name=name,
-            context=context,
+            action_name=a2ui.action.name,
+            context=a2ui.action.context,
         )
     return None

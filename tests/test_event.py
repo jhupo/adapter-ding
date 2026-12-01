@@ -53,6 +53,19 @@ def test_unknown_conversation():
         event({}).get_session_id()
 
 
+@pytest.mark.parametrize("name", ["demo_authorize", "demo_decline"])
+@pytest.mark.parametrize("encoded", [True, False])
+def test_a2ui_button_callback(name, encoded):
+    envelope = {
+        "action": {"name": name, "context": {"action": name}, "sourceComponentId": name}
+    }
+    content = {"a2uiEvent": json.dumps(envelope) if encoded else envelope}
+    card = event({"content": json.dumps(content)}, StreamTopic.CARD_CALLBACK)
+    assert card.action_name == name
+    assert card.context == {"action": name}
+    assert card.content == content
+
+
 @pytest.mark.parametrize(
     "content",
     [

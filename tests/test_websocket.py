@@ -382,9 +382,11 @@ async def test_card_callback_has_no_session_reply(
                 "userId": "actor",
                 "content": json.dumps(
                     {
-                        "action": {
-                            "name": "submit_incident",
-                            "context": {"form": {"number": 3}},
+                        "a2uiEvent": {
+                            "action": {
+                                "name": "submit_incident",
+                                "context": {"form": {"number": 3}},
+                            }
                         },
                     }
                 ),

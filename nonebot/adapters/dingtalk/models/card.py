@@ -12,6 +12,15 @@ class CardAction(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
 
 
+class A2UIAction(BaseModel):
+    name: str | None = None
+    context: dict[str, Any] | Json[dict[str, Any]] = Field(default_factory=dict)
+
+
+class A2UIEvent(BaseModel):
+    action: A2UIAction | Json[A2UIAction] = Field(default_factory=A2UIAction)
+
+
 class CardCallback(BaseModel):
     out_track_id: str = Field(alias="outTrackId", default="")
     user_id: str | None = Field(None, alias="userId")
