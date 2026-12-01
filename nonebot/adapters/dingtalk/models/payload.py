@@ -29,7 +29,7 @@ class StreamTopic(StrEnum):
 
 
 OPEN_CONNECTION_PATH = "/v1.0/gateway/connections/open"
-DEFAULT_STREAM_UA = "nonebot-adapter-dingtalk/0.1.0"
+DEFAULT_STREAM_UA = "nonebot-adapter-dingtalk/0.2.0"
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
