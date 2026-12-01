@@ -1,0 +1,26 @@
+"""DingTalk credentials supplied by the host project."""
+
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+
+
+class BotInfo(BaseModel):
+    """Validated credentials for a Stream connection."""
+
+    model_config = ConfigDict(hide_input_in_errors=True, populate_by_name=True)
+
+    client_id: str = Field(alias="DINGTALK_CLIENT_ID", min_length=1)
+    client_secret: SecretStr = Field(alias="DINGTALK_SECRET", min_length=1)
+
+
+class Config(BaseModel):
+    """DingTalk fields advertised in plugin metadata."""
+
+    model_config = ConfigDict(populate_by_name=True, hide_input_in_errors=True)
+    dingtalk_bots: list[BotInfo] = Field(default_factory=list)
+
+    @field_validator("dingtalk_bots")
+    @classmethod
+    def unique_bots(cls, bots: list[BotInfo]) -> list[BotInfo]:
+        if len({bot.client_id for bot in bots}) != len(bots):
+            raise ValueError("Duplicate DINGTALK_CLIENT_ID in DINGTALK_BOTS.")
+        return bots

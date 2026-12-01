@@ -1,0 +1,61 @@
+{
+  "group": {
+    "conversationType": "2",
+    "msgtype": "richText",
+    "conversationId": "team",
+    "conversationTitle": "运维群",
+    "senderStaffId": "u",
+    "senderNick": "Lin",
+    "chatbotUserId": "robot",
+    "atUsers": [
+      {
+        "dingtalkId": "robot"
+      }
+    ],
+    "isAdmin": false,
+    "content": {
+      "richText": [
+        {
+          "text": "  /ping"
+        },
+        {
+          "downloadCode": "pic"
+        },
+        {
+          "text": " later"
+        }
+      ]
+    }
+  },
+  "private": {
+    "conversationType": "1",
+    "msgtype": "text",
+    "senderId": "user",
+    "conversationId": "chat",
+    "text": {
+      "content": " Hi "
+    }
+  },
+  "file": {
+    "msgtype": "file",
+    "content": {
+      "downloadCode": "ref",
+      "fileName": "log.txt",
+      "fileSize": 19
+    }
+  },
+  "card": {
+    "openSpaceId": "dtv1.card//IM_GROUP.team",
+    "userId": "u",
+    "outTrackId": "track",
+    "content": "{\"cardPrivateData\":{\"actionIds\":[\"go\"],\"params\":{\"n\":2}}}"
+  },
+  "ping": {
+    "type": "SYSTEM",
+    "headers": {
+      "topic": "ping",
+      "messageId": "heartbeat"
+    },
+    "data": "{\"seq\":1}"
+  }
+}

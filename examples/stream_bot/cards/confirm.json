@@ -1,0 +1,71 @@
+[
+  {
+    "version": "v1.0",
+    "createSurface": {
+      "surfaceId": "confirm",
+      "catalogId": "https://dingtalk.com/card/a2ui/catalogs/public/catalog.json"
+    }
+  },
+  {
+    "version": "v1.0",
+    "updateDataModel": {
+      "surfaceId": "confirm",
+      "path": "/",
+      "value": {
+        "release": "报表服务 v2.4 已发布，请值班同学确认收到。"
+      }
+    }
+  },
+  {
+    "version": "v1.0",
+    "updateComponents": {
+      "surfaceId": "confirm",
+      "components": [
+        {
+          "id": "root",
+          "component": "Column",
+          "children": [
+            "title",
+            "detail",
+            "confirm"
+          ],
+          "gap": 8
+        },
+        {
+          "id": "title",
+          "component": "Text",
+          "bold": true,
+          "text": "发布确认"
+        },
+        {
+          "id": "detail",
+          "component": "Text",
+          "text": {
+            "path": "/release"
+          }
+        },
+        {
+          "id": "confirm",
+          "component": "Button",
+          "variant": "primary",
+          "child": "label",
+          "action": {
+            "event": {
+              "name": "confirm_release",
+              "context": {
+                "release": {
+                  "path": "/release"
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "label",
+          "component": "Text",
+          "text": "确认已阅"
+        }
+      ]
+    }
+  }
+]

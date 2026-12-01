@@ -1,0 +1,99 @@
+[
+  {
+    "version": "v1.0",
+    "createSurface": {
+      "surfaceId": "incident",
+      "catalogId": "https://dingtalk.com/card/a2ui/catalogs/public/catalog.json"
+    }
+  },
+  {
+    "version": "v1.0",
+    "updateDataModel": {
+      "surfaceId": "incident",
+      "path": "/",
+      "value": {
+        "form": {
+          "title": "",
+          "detail": ""
+        }
+      }
+    }
+  },
+  {
+    "version": "v1.0",
+    "updateComponents": {
+      "surfaceId": "incident",
+      "components": [
+        {
+          "id": "root",
+          "component": "Column",
+          "children": [
+            "title",
+            "subject",
+            "detail",
+            "submit"
+          ],
+          "gap": 8
+        },
+        {
+          "id": "title",
+          "component": "Text",
+          "bold": true,
+          "text": "问题登记"
+        },
+        {
+          "id": "subject",
+          "component": "TextField",
+          "label": "问题标题",
+          "variant": "shortText",
+          "value": {
+            "path": "/form/title"
+          }
+        },
+        {
+          "id": "detail",
+          "component": "TextField",
+          "label": "影响描述",
+          "variant": "longText",
+          "value": {
+            "path": "/form/detail"
+          }
+        },
+        {
+          "id": "submit",
+          "component": "Button",
+          "variant": "primary",
+          "child": "label",
+          "checks": [
+            {
+              "condition": {
+                "call": "required",
+                "args": {
+                  "value": {
+                    "path": "/form/title"
+                  }
+                }
+              },
+              "message": "请填写问题标题"
+            }
+          ],
+          "action": {
+            "event": {
+              "name": "submit_incident",
+              "context": {
+                "form": {
+                  "path": "/form"
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "label",
+          "component": "Text",
+          "text": "提交"
+        }
+      ]
+    }
+  }
+]

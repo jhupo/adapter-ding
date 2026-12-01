@@ -1,0 +1,1 @@
+"""DingTalk Stream wire models."""
