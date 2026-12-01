@@ -100,6 +100,6 @@ await matcher.send(
 | 会话回复 | 在消息 matcher 中发送文本、创建并投递 A2UI 卡片。 |
 | 事件 | 机器人消息和卡片操作分别派发到对应的事件类。开放平台推送的订阅事件统一派发为 `SubscriptionEvent`，具体字段由钉钉对应事件定义。 |
 | 主动发送与消息管理 | 尚未实现主动指定会话发送、批量单聊、媒体消息发送、已读查询、撤回或 DING。[机器人 API 清单](https://open.dingtalk.com/document/development/robot-overview) |
-| 已投递卡片 | 支持接收点击。卡片内容更新和状态推进尚未实现。[机器人更新卡片](https://open.dingtalk.com/document/development/robot-update-aicard) |
+| 已投递卡片 | 支持接收点击。使用 `bot.call_api("update_card", out_track_id=..., out_update_id=..., messages=..., flow_status=...)` 更新内容。流文字逐次更新数据模型，状态从 `INPUTTING` 推进至 `FINISH`。重试同一次更新时复用更新 ID 和请求内容。[机器人更新卡片](https://open.dingtalk.com/document/development/robot-update-aicard) |
 
 可运行示例位于 `examples/stream_bot`。进入该目录，按 `.env.example` 配置凭据，在已安装适配器的环境中运行 `python main.py`。

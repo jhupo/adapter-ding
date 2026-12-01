@@ -52,7 +52,7 @@ class Card(MessageSegment):
         messages: list[dict[str, Any]],
         summary: str,
         annotations: list[dict[str, str]] | None = None,
-        flow_status: Literal["FINISH", "CONFIRMING"] = "FINISH",
+        flow_status: Literal["PROCESSING", "FINISH", "CONFIRMING"] = "FINISH",
     ) -> None:
         if (
             not isinstance(messages, list)

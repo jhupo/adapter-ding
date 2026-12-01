@@ -125,6 +125,23 @@ class Adapter(BaseAdapter):
 
     @override
     async def _call_api(self, bot: BaseBot, api: str, **data: Any) -> Any:
+        if api == "update_card" and isinstance(bot, Bot):
+            receipt = await self.request_json(
+                "/v1.0/card/ai/instances/update",
+                {
+                    "outTrackId": data["out_track_id"],
+                    "outUpdateId": data["out_update_id"],
+                    "flowStatus": data["flow_status"],
+                    "a2uiMessages": [
+                        json.dumps(msg, ensure_ascii=False) for msg in data["messages"]
+                    ],
+                },
+                method="PUT",
+                token=await bot.access_token(),
+            )
+            if receipt.get("success") is not True:
+                raise NetworkFailure("DingTalk did not confirm the card update.")
+            return receipt
         if api == "send_card" and isinstance(bot, Bot):
             target = data["target"]
             model = (
@@ -199,11 +216,16 @@ class Adapter(BaseAdapter):
         return receipt
 
     async def request_json(
-        self, path: str, body: dict[str, Any], *, token: str | None = None
+        self,
+        path: str,
+        body: dict[str, Any],
+        *,
+        token: str | None = None,
+        method: str = "POST",
     ) -> dict[str, Any]:
         response = await self.request(
             Request(
-                "POST",
+                method,
                 f"https://api.dingtalk.com{path}",
                 headers={"x-acs-dingtalk-access-token": token} if token else {},
                 json=body,

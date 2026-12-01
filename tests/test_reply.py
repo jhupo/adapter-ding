@@ -135,3 +135,40 @@ async def test_card_reply(driver_factory, monkeypatch, kind, space, model, templ
         await bot.send(event, Message(card))
     assert len(set(ids)) == 2
     assert tokens == [{"appKey": "bot", "appSecret": "test"}]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("success", [True, False])
+async def test_update_card(driver_factory, monkeypatch, success):
+    driver = driver_factory([])
+    bot = Bot(Adapter(driver), BotInfo(client_id="bot", client_secret="test"))
+    msg = {
+        "version": "v1.0",
+        "updateDataModel": {"surfaceId": "s", "path": "/body", "value": "文字"},
+    }
+
+    async def request(setup):
+        if setup.url.path == "/v1.0/oauth2/accessToken":
+            return Response(200, content=b'{"accessToken":"token","expireIn":7200}')
+        assert setup.method == "PUT"
+        assert setup.url.path == "/v1.0/card/ai/instances/update"
+        assert setup.headers["x-acs-dingtalk-access-token"] == "token"
+        assert setup.json["outTrackId"] == "track"
+        assert setup.json["outUpdateId"] == "track-1"
+        assert setup.json["flowStatus"] == "INPUTTING"
+        assert list(map(json.loads, setup.json["a2uiMessages"])) == [msg]
+        return Response(200, content=json.dumps({"success": success}).encode())
+
+    monkeypatch.setattr(driver, "request", request)
+    update = bot.call_api(
+        "update_card",
+        out_track_id="track",
+        out_update_id="track-1",
+        flow_status="INPUTTING",
+        messages=[msg],
+    )
+    if success:
+        assert (await update)["success"]
+    else:
+        with pytest.raises(NetworkFailure, match="confirm the card update"):
+            await update

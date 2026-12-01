@@ -418,7 +418,7 @@ async def test_card_callback_has_no_session_reply(
     with pytest.raises(ValueError, match="no session webhook"):
         await bot.send(event, message)
     with pytest.raises(ApiNotAvailable):
-        await bot.call_api("update_card")
+        await bot.call_api("unknown_api")
 
 
 @pytest.mark.anyio
