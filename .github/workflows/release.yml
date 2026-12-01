@@ -2,6 +2,7 @@ name: Release
 on:
   push:
     tags: ["v*"]
+    branches: ["release/v*"]
 permissions:
   contents: read
 jobs:
@@ -9,23 +10,52 @@ jobs:
     uses: ./.github/workflows/test.yml
   lint:
     uses: ./.github/workflows/ruff.yml
-  publish:
+  release:
     needs: [test, lint]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: Select the tested release tag
+        id: version
+        run: |
+          tag="${GITHUB_REF_NAME#release/}"
+          git diff --exit-code "refs/tags/$tag" HEAD -- . ':!.github/workflows/release.yml'
+          git checkout --detach "refs/tags/$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/setup-python
+      - name: Verify tag and build
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          test "$TAG" = "v$(uv version --short)"
+          uv build
+          uv run --no-sync twine check dist/*
+      - name: Publish GitHub Release with distributions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: gh release create "$TAG" dist/* --verify-tag --generate-notes
+  publish:
+    needs: release
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
-      contents: write
+      contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: ./.github/actions/setup-python
-      - name: Verify tag and build
-        run: |
-          test "${GITHUB_REF_NAME}" = "v$(uv version --short)"
-          uv build
-          uv run --no-sync twine check dist/*
-      - run: uv publish dist/*
-      - name: Attach the published distributions
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: false
+      - name: Publish released distributions to PyPI
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist --pattern '*.whl' --pattern '*.tar.gz'
+          uv publish --trusted-publishing always dist/*
