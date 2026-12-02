@@ -107,7 +107,7 @@ class Adapter(BaseAdapter):
                 log("WARNING", "Discarded malformed Stream frame.")
                 continue
             if frame.type == FrameType.SYSTEM:
-                if frame.topic == StreamTopic.PING:
+                if frame.topic == StreamTopic.PING and frame.message_id:
                     await ws.send_text(frame.ack())
                 elif frame.topic == StreamTopic.DISCONNECT:
                     return

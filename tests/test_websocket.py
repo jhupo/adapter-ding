@@ -1,6 +1,7 @@
 """Tests for Stream wire protocol, ping/pong, 0s disconnect reconnect, and dedupe."""
 
 import json
+import sys
 
 import anyio
 import anyio.lowlevel
@@ -148,6 +149,58 @@ async def test_failed_handshake_does_not_register_bot(driver_factory, monkeypatc
         assert not driver.bots
         assert not adapter.bots
         assert not driver.opened_ws
+
+
+@pytest.mark.anyio
+async def test_invalid_frames_do_not_prevent_card_clicks(driver_factory, monkeypatch):
+    def callback(message_id, data):
+        return json.dumps(
+            {
+                "type": "CALLBACK",
+                "headers": {
+                    "topic": StreamTopic.CARD_CALLBACK,
+                    "messageId": message_id,
+                },
+                "data": data,
+            }
+        )
+
+    limit = sys.get_int_max_str_digits()
+    invalid_json = '{"id":' + ("9" * (limit + 1) if limit else "?") + "}"
+    ping = json.dumps(
+        {"type": "SYSTEM", "headers": {"topic": "ping", "messageId": None}}
+    )
+    driver = driver_factory(
+        [
+            [
+                invalid_json,
+                callback("invalid-body", invalid_json),
+                ping,
+                callback(None, {"outTrackId": "card-1"}),
+                callback(None, {"outTrackId": "card-2"}),
+                callback("last-click", {"outTrackId": "card-3"}),
+            ]
+        ]
+    )
+    Adapter(driver)
+    delivered = []
+    received_last = anyio.Event()
+
+    async def receive(bot, event):
+        delivered.append(event.out_track_id)
+        if event.out_track_id == "card-3":
+            received_last.set()
+
+    monkeypatch.setattr("nonebot.adapters.dingtalk.adapter.handle_event", receive)
+    async with driver._lifespan:
+        with anyio.fail_after(2):
+            await received_last.wait()
+    assert delivered == ["card-1", "card-2", "card-3"]
+    acks = [json.loads(value) for value in driver.opened_ws[0].sent]
+    assert [(ack["headers"]["messageId"], ack["code"]) for ack in acks] == [
+        ("invalid-body", 500),
+        ("last-click", 200),
+    ]
 
 
 @pytest.mark.anyio

@@ -29,7 +29,7 @@ class StreamTopic(StrEnum):
 
 
 OPEN_CONNECTION_PATH = "/v1.0/gateway/connections/open"
-DEFAULT_STREAM_UA = "nonebot-adapter-dingtalk/0.2.0"
+DEFAULT_STREAM_UA = "nonebot-adapter-dingtalk/0.2.1"
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
@@ -121,8 +121,8 @@ class StreamProtocol:
         """Parse a raw WebSocket text/bytes message into a StreamFrame."""
         try:
             payload = json.loads(raw)
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise StreamProtocolError(f"Invalid Stream JSON frame: {exc}") from exc
+        except (ValueError, RecursionError) as exc:
+            raise StreamProtocolError("Invalid Stream JSON frame.") from exc
 
         if not isinstance(payload, dict):
             raise StreamProtocolError("Stream frame root must be a JSON object.")
@@ -130,6 +130,7 @@ class StreamProtocol:
         headers = payload.get("headers")
         if not isinstance(headers, dict):
             headers = {}
+        message_id = headers.get("messageId")
 
         raw_data_field: Any = payload.get("data", "")
         if isinstance(raw_data_field, dict):
@@ -141,7 +142,7 @@ class StreamProtocol:
                 try:
                     loaded = json.loads(raw_data_field)
                     parsed_data = loaded if isinstance(loaded, dict) else None
-                except json.JSONDecodeError:
+                except (ValueError, RecursionError):
                     parsed_data = None
             else:
                 parsed_data = None
@@ -152,7 +153,7 @@ class StreamProtocol:
         return StreamFrame(
             type=str(payload.get("type", "")),
             topic=str(headers.get("topic", "")),
-            message_id=str(headers.get("messageId", "")),
+            message_id=message_id if isinstance(message_id, str) else "",
             headers=headers,
             data=parsed_data,
             raw_data=raw_data_str,
