@@ -17,6 +17,7 @@ class Config(BaseModel):
 
     model_config = ConfigDict(populate_by_name=True, hide_input_in_errors=True)
     dingtalk_bots: list[BotInfo] = Field(default_factory=list)
+    dingtalk_max_download_bytes: int = Field(default=50 * 1024 * 1024, ge=0)
 
     @field_validator("dingtalk_bots")
     @classmethod

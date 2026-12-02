@@ -1,6 +1,7 @@
 """DingTalk message sequence and its typed segments."""
 
 from collections.abc import Iterable
+from pathlib import Path
 from typing import Any, ClassVar, Literal
 
 from nonebot.adapters import Message as BaseMessage
@@ -32,7 +33,77 @@ class MessageSegment(BaseMessageSegment["Message"]):
         return isinstance(self, Text)
 
     def __str__(self) -> str:
-        return self.data["text"] if self.is_text() else f"[{self.type}]"
+        if self.is_text():
+            return self.data["text"]
+        if isinstance(self, Markdown):
+            return self.data["text"]
+        if isinstance(self, At):
+            if self.data.get("is_all"):
+                return "@all"
+            uid = self.data.get("user_id")
+            return f"@{uid}" if uid else "@"
+        return f"[{self.type}]"
+
+    @staticmethod
+    def text(text: str) -> "Text":
+        return Text(text)
+
+    @staticmethod
+    def markdown(title: str, text: str) -> "Markdown":
+        return Markdown(title=title, text=text)
+
+    @staticmethod
+    def at(user_id: str | None = None, *, is_all: bool = False) -> "At":
+        return At(user_id=user_id, is_all=is_all)
+
+    @staticmethod
+    def card(
+        messages: list[dict[str, Any]],
+        summary: str,
+        annotations: list[dict[str, str]] | None = None,
+        flow_status: Literal["PROCESSING", "FINISH", "CONFIRMING"] = "FINISH",
+    ) -> "Card":
+        return Card(
+            messages=messages,
+            summary=summary,
+            annotations=annotations,
+            flow_status=flow_status,
+        )
+
+    @staticmethod
+    def file(
+        source: bytes | Path | str,
+        *,
+        name: str | None = None,
+        file_type: str | None = None,
+    ) -> "File":
+        if isinstance(source, Path):
+            resolved_name = name or source.name
+            resolved_type = file_type or source.suffix.lstrip(".") or "bin"
+            return File(path=str(source), name=resolved_name, file_type=resolved_type)
+        if isinstance(source, bytes):
+            resolved_name = name or "file.bin"
+            resolved_type = (
+                file_type or Path(resolved_name).suffix.lstrip(".") or "bin"
+            )
+            return File(content=source, name=resolved_name, file_type=resolved_type)
+        resolved_name = name or "file.bin"
+        resolved_type = file_type or Path(resolved_name).suffix.lstrip(".") or "bin"
+        return File(media_id=source, name=resolved_name, file_type=resolved_type)
+
+    @staticmethod
+    def image(
+        source: bytes | Path | str,
+        *,
+        name: str | None = None,
+    ) -> "Image":
+        if isinstance(source, Path):
+            return Image(path=str(source), name=name or source.name)
+        if isinstance(source, bytes):
+            return Image(content=source, name=name or "image.png")
+        if source.startswith(("https://", "http://")):
+            return Image(url=source)
+        return Image(media_id=source)
 
 
 class Text(MessageSegment):
@@ -40,6 +111,31 @@ class Text(MessageSegment):
 
     def __init__(self, text: str) -> None:
         super().__init__(text=text)
+
+
+class Markdown(MessageSegment):
+    """DingTalk Markdown reply segment."""
+
+    kind = "markdown"
+
+    def __init__(self, title: str, text: str) -> None:
+        if not title or not text:
+            raise ValueError("Markdown requires non-empty title and text.")
+        super().__init__(title=title, text=text)
+
+
+class At(MessageSegment):
+    """DingTalk @mention segment for staff IDs or @all."""
+
+    kind = "at"
+
+    def __init__(self, user_id: str | None = None, *, is_all: bool = False) -> None:
+        if not is_all and (not isinstance(user_id, str) or not user_id.strip()):
+            raise ValueError("At requires a non-empty user_id or is_all=True.")
+        super().__init__(
+            user_id=user_id.strip() if isinstance(user_id, str) else None,
+            is_all=bool(is_all),
+        )
 
 
 class Card(MessageSegment):
@@ -76,13 +172,34 @@ class Attachment(MessageSegment):
     def download_code(self) -> str | None:
         return self.data.get("download_code")
 
+    @property
+    def name(self) -> str | None:
+        return self.data.get("name")
+
+    @property
+    def size(self) -> int | None:
+        val = self.data.get("size")
+        return int(val) if isinstance(val, int) else None
+
 
 class Image(Attachment):
     kind = "image"
 
+    @property
+    def is_outbound(self) -> bool:
+        return any(
+            self.data.get(k) is not None for k in ("content", "path", "media_id", "url")
+        )
+
 
 class File(Attachment):
     kind = "file"
+
+    @property
+    def is_outbound(self) -> bool:
+        return any(
+            self.data.get(k) is not None for k in ("content", "path", "media_id")
+        )
 
 
 class Audio(Attachment):
@@ -98,7 +215,8 @@ class Unknown(MessageSegment):
 
 
 SEGMENT_TYPES = {
-    cls.kind: cls for cls in (Text, Card, Image, File, Audio, Video, Unknown)
+    cls.kind: cls
+    for cls in (Text, Markdown, At, Card, Image, File, Audio, Video, Unknown)
 }
 
 

@@ -1,6 +1,7 @@
 """Connect each configured bot to the NoneBot2 event lifecycle."""
 
 import json
+from pathlib import Path
 import secrets
 from typing import Any
 from typing_extensions import override
@@ -27,6 +28,13 @@ from .bot import Bot
 from .config import Config
 from .event import CardCallbackEvent, parse_event
 from .exception import NetworkFailure, ReplyRejected, StreamProtocolError
+from .media import (
+    DEFAULT_CHUNK_SIZE,
+    download_bytes,
+    download_to_path,
+    get_file_download_url,
+    upload_media,
+)
 from .models.payload import OPEN_CONNECTION_PATH, FrameType, StreamProtocol, StreamTopic
 from .utils import DedupeRing, log
 
@@ -241,6 +249,55 @@ class Adapter(BaseAdapter):
             ):
                 raise StreamProtocolError("Card delivery receipt has no outTrackId.")
             return receipt
+        if api == "upload_media" and isinstance(bot, Bot):
+            return await upload_media(
+                self,
+                await bot.access_token(),
+                data["data"],
+                data["filename"],
+                media_type=data.get("media_type", "file"),
+                content_type=data.get("content_type"),
+            )
+        if api == "get_file_url" and isinstance(bot, Bot):
+            return await get_file_download_url(
+                self,
+                bot.self_id,
+                await bot.access_token(),
+                data["download_code"],
+            )
+        if api == "download_file" and isinstance(bot, Bot):
+            url = await get_file_download_url(
+                self,
+                bot.self_id,
+                await bot.access_token(),
+                data["download_code"],
+            )
+            max_bytes = (
+                self.dingtalk_config.dingtalk_max_download_bytes
+                if data.get("max_bytes") is None
+                else int(data["max_bytes"])
+            )
+            return await download_bytes(
+                self,
+                url,
+                max_bytes=max_bytes,
+                chunk_size=int(data.get("chunk_size", DEFAULT_CHUNK_SIZE)),
+            )
+        if api == "download_file_to" and isinstance(bot, Bot):
+            url = await get_file_download_url(
+                self,
+                bot.self_id,
+                await bot.access_token(),
+                data["download_code"],
+            )
+            max_bytes = int(data.get("max_bytes") or 0)
+            return await download_to_path(
+                self,
+                url,
+                Path(data["dest"]),
+                max_bytes=max_bytes,
+                chunk_size=int(data.get("chunk_size", DEFAULT_CHUNK_SIZE)),
+            )
         if api != "send" or not isinstance(bot, Bot):
             raise ApiNotAvailable("dingtalk", api)
         url = URL(data["webhook"])
@@ -251,12 +308,14 @@ class Adapter(BaseAdapter):
             or url.port != 443
         ):
             raise ValueError("Invalid DingTalk session webhook URL.")
-        content = data["content"]
+        payload = data.get("payload")
+        if payload is None:
+            payload = {"msgtype": "text", "text": {"content": data["content"]}}
         response = await self.request(
             Request(
                 "POST",
                 url,
-                json={"msgtype": "text", "text": {"content": content}},
+                json=payload,
                 timeout=REQUEST_TIMEOUT,
             )
         )
