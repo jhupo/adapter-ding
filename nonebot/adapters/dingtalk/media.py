@@ -26,10 +26,16 @@ DEFAULT_CHUNK_SIZE = 65536
 MEDIA_TIMEOUT = 60.0
 
 
-def _validate_https_url(raw_url: str, label: str) -> URL:
-    url = URL(raw_url)
-    if url.scheme != "https" or not url.host or url.user is not None:
-        raise StreamProtocolError(f"Invalid DingTalk {label} URL.")
+def _validate_download_url(raw_url: str, label: str) -> URL:
+    cleaned = raw_url.strip()
+    try:
+        url = URL(cleaned, encoded=True)
+    except ValueError:
+        url = URL(cleaned)
+    if url.scheme not in ("https", "http") or not url.host or url.user is not None:
+        raise StreamProtocolError(
+            f"Invalid DingTalk {label} URL (scheme={url.scheme!r}, host={url.host!r})."
+        )
     return url
 
 
@@ -113,7 +119,7 @@ async def get_file_download_url(
     token: str,
     download_code: str,
 ) -> str:
-    """Exchange a robot message downloadCode for a temporary HTTPS downloadUrl."""
+    """Exchange a robot message downloadCode for a temporary downloadUrl."""
     code = download_code.strip()
     if not code:
         raise ValueError("download_code must be a non-empty string.")
@@ -125,8 +131,9 @@ async def get_file_download_url(
     raw_url = receipt.get("downloadUrl")
     if not isinstance(raw_url, str) or not raw_url.strip():
         raise StreamProtocolError("DingTalk file download receipt has no downloadUrl.")
-    _validate_https_url(raw_url, "download")
-    return raw_url
+    cleaned = raw_url.strip()
+    _validate_download_url(cleaned, "download")
+    return cleaned
 
 
 async def download_bytes(
@@ -137,7 +144,7 @@ async def download_bytes(
     chunk_size: int = DEFAULT_CHUNK_SIZE,
 ) -> bytes:
     """Stream-download a DingTalk file into memory with strict max_bytes protection."""
-    url = _validate_https_url(download_url, "download")
+    url = _validate_download_url(download_url, "download")
     if not isinstance(adapter.driver, HTTPClientMixin):
         raise TypeError("Driver does not support HTTPClientMixin.")
     timeout = Timeout(total=None, connect=30.0, read=MEDIA_TIMEOUT)
@@ -169,7 +176,7 @@ async def download_to_path(
     chunk_size: int = DEFAULT_CHUNK_SIZE,
 ) -> int:
     """Stream-download a DingTalk file directly to disk with O(1) memory usage."""
-    url = _validate_https_url(download_url, "download")
+    url = _validate_download_url(download_url, "download")
     if not isinstance(adapter.driver, HTTPClientMixin):
         raise TypeError("Driver does not support HTTPClientMixin.")
     dest.parent.mkdir(parents=True, exist_ok=True)

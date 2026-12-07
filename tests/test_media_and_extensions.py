@@ -185,6 +185,44 @@ async def test_streaming_download_and_size_guards(
 
 
 @pytest.mark.anyio
+async def test_download_allows_http_presigned_url_and_rejects_unsafe_urls(
+    driver_factory, monkeypatch
+):
+    from nonebot.adapters.dingtalk.exception import StreamProtocolError
+
+    driver = driver_factory([])
+    bot = Bot(Adapter(driver), BotInfo(client_id="bot", client_secret="test"))
+    presigned = "http://static.dingtalk.com/file.pdf?Expires=123&Signature=abc%2Fdef%3D"
+    returned_url = f"  {presigned}  "
+
+    async def request(setup):
+        if setup.url.path == "/v1.0/oauth2/accessToken":
+            return Response(200, content=b'{"accessToken":"tok","expireIn":7200}')
+        if setup.url.path == "/v1.0/robot/messageFiles/download":
+            payload = json.dumps({"downloadUrl": returned_url}).encode()
+            return Response(200, content=payload)
+        raise AssertionError(f"Unexpected URL {setup.url}")
+
+    seen_urls: list[str] = []
+
+    async def stream_request(setup, *, chunk_size=1024):
+        seen_urls.append(str(setup.url))
+        yield Response(200, headers={"content-length": "3"}, content=b"pdf")
+
+    monkeypatch.setattr(driver, "request", request)
+    monkeypatch.setattr(driver, "stream_request", stream_request)
+
+    data = await bot.download_file("code-http", max_bytes=20)
+    assert data == b"pdf"
+    assert seen_urls == [presigned]
+
+    for bad_url in ("file:///etc/passwd", "https://user:pass@dl.dingtalk.com/a.bin"):
+        returned_url = bad_url
+        with pytest.raises(StreamProtocolError, match="Invalid DingTalk download URL"):
+            await bot.download_file("code-bad", max_bytes=20)
+
+
+@pytest.mark.anyio
 async def test_builtin_scene_permissions(driver_factory):
     driver = driver_factory([])
     bot = Bot(Adapter(driver), BotInfo(client_id="bot", client_secret="test"))
