@@ -1,10 +1,11 @@
 """NoneBot representation of a single DingTalk Stream robot."""
 
-import asyncio
 from pathlib import Path
 import time
 from typing import TYPE_CHECKING, Any, Literal
 from typing_extensions import override
+
+import anyio
 
 from nonebot.adapters import Bot as BaseBot
 from nonebot.adapters import Event, Message, MessageSegment, MessageTemplate
@@ -19,14 +20,36 @@ if TYPE_CHECKING:
     from .adapter import Adapter
 
 
-def _resolve_file_payload(
+async def _resolve_file_payload(
     source: bytes | Path | str,
 ) -> tuple[bytes | None, str | None]:
     if isinstance(source, Path):
-        return source.read_bytes(), source.name
+        return await anyio.Path(source).read_bytes(), source.name
     if isinstance(source, bytes):
         return source, None
     return None, None
+
+
+def _validate_proactive_target(
+    group_id: str | None, user_ids: list[str] | tuple[str, ...] | None
+) -> None:
+    if (group_id is None) == (user_ids is None):
+        raise ValueError("Specify exactly one of group_id or user_ids.")
+
+
+def _extract_download_code(target: str | Attachment, *, max_bytes: int = 0) -> str:
+    if isinstance(target, Attachment):
+        if max_bytes > 0 and target.size and target.size > max_bytes:
+            raise ValueError(
+                f"DingTalk file size ({target.size} bytes) exceeds "
+                f"max_bytes ({max_bytes})."
+            )
+        code = target.download_code
+    else:
+        code = target
+    if not code:
+        raise ValueError("Attachment has no download_code.")
+    return code
 
 
 class Bot(BaseBot):
@@ -37,7 +60,7 @@ class Bot(BaseBot):
         self.info = config
         self._token: str | None = None
         self._token_expires = 0.0
-        self._token_lock = asyncio.Lock()
+        self._token_lock = anyio.Lock()
 
     async def access_token(self) -> str:
         async with self._token_lock:
@@ -134,7 +157,7 @@ class Bot(BaseBot):
         content_type: str | None = None,
     ) -> str:
         """Upload a file/image/voice/video payload and return its DingTalk media_id."""
-        raw, path_name = _resolve_file_payload(data)
+        raw, path_name = await _resolve_file_payload(data)
         if raw is None:
             raise TypeError("data must be bytes or Path.")
         resolved_name = filename or path_name or f"upload.{media_type}"
@@ -156,7 +179,8 @@ class Bot(BaseBot):
         file_type: str | None = None,
     ) -> dict[str, Any]:
         """Send a file (bytes, Path, or existing media_id) to a group or users."""
-        raw, path_name = _resolve_file_payload(source)
+        _validate_proactive_target(group_id, user_ids)
+        raw, path_name = await _resolve_file_payload(source)
         resolved_name = filename or path_name or "file.bin"
         resolved_type = (
             file_type or Path(resolved_name).suffix.lstrip(".") or "bin"
@@ -187,7 +211,8 @@ class Bot(BaseBot):
         filename: str | None = None,
     ) -> dict[str, Any]:
         """Send an image (bytes, Path, URL, or media_id) to a group or users."""
-        raw, path_name = _resolve_file_payload(source)
+        _validate_proactive_target(group_id, user_ids)
+        raw, path_name = await _resolve_file_payload(source)
         if raw is not None:
             photo_url = await self.upload_media(
                 raw, filename or path_name or "image.png", media_type="image"
@@ -202,10 +227,8 @@ class Bot(BaseBot):
         raise ValueError("Specify exactly one of group_id or user_ids.")
 
     async def get_file_url(self, target: str | Attachment) -> str:
-        """Exchange a downloadCode (or Attachment segment) for a temporary HTTPS URL."""
-        code = target.download_code if isinstance(target, Attachment) else target
-        if not code:
-            raise ValueError("Attachment has no download_code.")
+        """Exchange a downloadCode (or Attachment segment) for a temporary URL."""
+        code = _extract_download_code(target)
         return await self.call_api("get_file_url", download_code=code)
 
     async def download_file(
@@ -221,17 +244,7 @@ class Bot(BaseBot):
             if max_bytes is None
             else max_bytes
         )
-        if isinstance(target, Attachment):
-            if effective_max > 0 and target.size and target.size > effective_max:
-                raise ValueError(
-                    f"DingTalk file size ({target.size} bytes) exceeds "
-                    f"max_bytes ({effective_max})."
-                )
-            code = target.download_code
-        else:
-            code = target
-        if not code:
-            raise ValueError("Attachment has no download_code.")
+        code = _extract_download_code(target, max_bytes=effective_max)
         return await self.call_api(
             "download_file",
             download_code=code,
@@ -248,17 +261,7 @@ class Bot(BaseBot):
         chunk_size: int = DEFAULT_CHUNK_SIZE,
     ) -> int:
         """Stream-download a message attachment directly to disk (O(1) memory)."""
-        if isinstance(target, Attachment):
-            if max_bytes > 0 and target.size and target.size > max_bytes:
-                raise ValueError(
-                    f"DingTalk file size ({target.size} bytes) exceeds "
-                    f"max_bytes ({max_bytes})."
-                )
-            code = target.download_code
-        else:
-            code = target
-        if not code:
-            raise ValueError("Attachment has no download_code.")
+        code = _extract_download_code(target, max_bytes=max_bytes)
         return await self.call_api(
             "download_file_to",
             download_code=code,
@@ -379,7 +382,8 @@ class Bot(BaseBot):
                             at_user_ids.append(uid)
                 else:
                     raise ValueError(
-                        "Session replies currently support text messages only."
+                        "Session replies support text, markdown, "
+                        "and @mention segments only."
                     )
         else:
             text_parts.append(str(message))

@@ -127,7 +127,7 @@ def test_missing_scope_diagnostics():
     [
         ({"self_id": "other"}, "reply", "different bot"),
         ({"expires_at": 1}, "reply", "expired"),
-        ({}, File(download_code="abc"), "text messages only"),
+        ({}, File(download_code="abc"), "support text, markdown, and @mention"),
         ({"session_webhook": "https://example.org/test"}, "reply", "Invalid DingTalk"),
     ],
 )

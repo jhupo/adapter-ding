@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from enum import StrEnum
+from importlib.metadata import PackageNotFoundError, version
 import json
 from typing import Any
 
@@ -29,7 +30,11 @@ class StreamTopic(StrEnum):
 
 
 OPEN_CONNECTION_PATH = "/v1.0/gateway/connections/open"
-DEFAULT_STREAM_UA = "nonebot-adapter-dingtalk/0.2.1"
+try:
+    _PACKAGE_VERSION = version("nonebot-adapter-dingtalk")
+except PackageNotFoundError:
+    _PACKAGE_VERSION = "0.0.0"
+DEFAULT_STREAM_UA = f"nonebot-adapter-dingtalk/{_PACKAGE_VERSION}"
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)

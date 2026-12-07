@@ -131,6 +131,14 @@ async def test_upload_and_send_file_and_image(driver_factory, monkeypatch, tmp_p
             b"x" * (2 * 1024 * 1024 + 1), "a.amr", media_type="voice"
         )
 
+    # Ambiguous target (both group_id and user_ids) fails fast before uploading.
+    calls_before = len(calls)
+    with pytest.raises(ValueError, match="Specify exactly one"):
+        await bot.send_file(b"data", group_id="cid1", user_ids=["staff1"])
+    with pytest.raises(ValueError, match="Specify exactly one"):
+        await bot.send_image(b"img", group_id="cid1", user_ids=["staff1"])
+    assert len(calls) == calls_before
+
 
 @pytest.mark.anyio
 async def test_streaming_download_and_size_guards(

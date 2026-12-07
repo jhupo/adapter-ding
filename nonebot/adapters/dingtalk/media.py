@@ -1,12 +1,14 @@
 """Media upload and bounded streaming file download helpers for DingTalk."""
 
+from collections.abc import AsyncIterator
 import json
 import mimetypes
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
-from nonebot.drivers import HTTPClientMixin, Request, Timeout
+import anyio
+from nonebot.drivers import HTTPClientMixin, Request, Response, Timeout
 from yarl import URL
 
 from .exception import NetworkFailure, ReplyRejected, StreamProtocolError
@@ -24,6 +26,21 @@ MEDIA_UPLOAD_LIMITS: dict[MediaType, int] = {
 }
 DEFAULT_CHUNK_SIZE = 65536
 MEDIA_TIMEOUT = 60.0
+
+
+def parse_errcode_receipt(response: Response, *, label: str) -> dict[str, Any]:
+    """Validate an oapi.dingtalk.com JSON response containing an integer errcode."""
+    if not 200 <= response.status_code < 300:
+        raise NetworkFailure(f"DingTalk {label} failed (HTTP {response.status_code}).")
+    try:
+        receipt = json.loads(response.content or b"null")
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise StreamProtocolError(f"Invalid DingTalk {label} receipt.") from exc
+    if not isinstance(receipt, dict) or "errcode" not in receipt:
+        raise StreamProtocolError(f"Invalid DingTalk {label} receipt.")
+    if receipt["errcode"] != 0:
+        raise ReplyRejected(int(receipt["errcode"]))
+    return receipt
 
 
 def _validate_download_url(raw_url: str, label: str) -> URL:
@@ -95,18 +112,7 @@ async def upload_media(
             timeout=MEDIA_TIMEOUT,
         )
     )
-    if not 200 <= response.status_code < 300:
-        raise NetworkFailure(
-            f"DingTalk media upload failed (HTTP {response.status_code})."
-        )
-    try:
-        receipt = json.loads(response.content or b"null")
-    except (UnicodeDecodeError, ValueError) as exc:
-        raise StreamProtocolError("Invalid DingTalk media upload receipt.") from exc
-    if not isinstance(receipt, dict) or "errcode" not in receipt:
-        raise StreamProtocolError("Invalid DingTalk media upload receipt.")
-    if receipt["errcode"] != 0:
-        raise ReplyRejected(int(receipt["errcode"]))
+    receipt = parse_errcode_receipt(response, label="media upload")
     media_id = receipt.get("media_id")
     if not isinstance(media_id, str) or not media_id.strip():
         raise StreamProtocolError("DingTalk media upload receipt has no media_id.")
@@ -136,20 +142,19 @@ async def get_file_download_url(
     return cleaned
 
 
-async def download_bytes(
+async def _iter_download_chunks(
     adapter: "Adapter",
     download_url: str,
     *,
     max_bytes: int,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
-) -> bytes:
-    """Stream-download a DingTalk file into memory with strict max_bytes protection."""
+) -> AsyncIterator[bytes]:
     url = _validate_download_url(download_url, "download")
     if not isinstance(adapter.driver, HTTPClientMixin):
         raise TypeError("Driver does not support HTTPClientMixin.")
     timeout = Timeout(total=None, connect=30.0, read=MEDIA_TIMEOUT)
     setup = Request("GET", url, timeout=timeout)
-    buf = bytearray()
+    received = 0
     async for resp in adapter.driver.stream_request(setup, chunk_size=chunk_size):
         if not 200 <= resp.status_code < 300:
             raise NetworkFailure(
@@ -159,10 +164,27 @@ async def download_bytes(
         chunk = resp.content or b""
         if isinstance(chunk, str):
             chunk = chunk.encode("utf-8")
-        if max_bytes > 0 and len(buf) + len(chunk) > max_bytes:
+        if max_bytes > 0 and received + len(chunk) > max_bytes:
             raise ValueError(
                 f"DingTalk file download exceeded max_bytes ({max_bytes})."
             )
+        received += len(chunk)
+        if chunk:
+            yield chunk
+
+
+async def download_bytes(
+    adapter: "Adapter",
+    download_url: str,
+    *,
+    max_bytes: int,
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
+) -> bytes:
+    """Stream-download a DingTalk file into memory with strict max_bytes protection."""
+    buf = bytearray()
+    async for chunk in _iter_download_chunks(
+        adapter, download_url, max_bytes=max_bytes, chunk_size=chunk_size
+    ):
         buf.extend(chunk)
     return bytes(buf)
 
@@ -176,36 +198,18 @@ async def download_to_path(
     chunk_size: int = DEFAULT_CHUNK_SIZE,
 ) -> int:
     """Stream-download a DingTalk file directly to disk with O(1) memory usage."""
-    url = _validate_download_url(download_url, "download")
-    if not isinstance(adapter.driver, HTTPClientMixin):
-        raise TypeError("Driver does not support HTTPClientMixin.")
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    await anyio.Path(dest.parent).mkdir(parents=True, exist_ok=True)
     tmp_path = dest.parent / f".{dest.name}.{uuid4().hex}.part"
-    timeout = Timeout(total=None, connect=30.0, read=MEDIA_TIMEOUT)
-    setup = Request("GET", url, timeout=timeout)
     written = 0
     try:
-        with tmp_path.open("wb") as fh:
-            async for resp in adapter.driver.stream_request(
-                setup, chunk_size=chunk_size
+        async with await anyio.open_file(tmp_path, "wb") as fh:
+            async for chunk in _iter_download_chunks(
+                adapter, download_url, max_bytes=max_bytes, chunk_size=chunk_size
             ):
-                if not 200 <= resp.status_code < 300:
-                    raise NetworkFailure(
-                        f"DingTalk file download failed (HTTP {resp.status_code})."
-                    )
-                _check_content_length(resp.headers, max_bytes)
-                chunk = resp.content or b""
-                if isinstance(chunk, str):
-                    chunk = chunk.encode("utf-8")
-                if max_bytes > 0 and written + len(chunk) > max_bytes:
-                    raise ValueError(
-                        f"DingTalk file download exceeded max_bytes ({max_bytes})."
-                    )
-                if chunk:
-                    fh.write(chunk)
-                    written += len(chunk)
-        tmp_path.replace(dest)
+                await fh.write(chunk)
+                written += len(chunk)
+        await anyio.to_thread.run_sync(tmp_path.replace, dest)
         return written
     except BaseException:
-        tmp_path.unlink(missing_ok=True)
+        await anyio.Path(tmp_path).unlink(missing_ok=True)
         raise
