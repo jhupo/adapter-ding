@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-08
+
+### 变更
+
+- 内部重构，公开 API 与行为不变：会话回复的消息段拼装、出站媒体与模板卡片投递移到 `internal/reply.py`，`Bot` 只保留 typed 方法与 `send()` 分派；下载上限的默认值收敛到 `internal/endpoints/media.py` 的 `resolve_max_bytes()`；主动发送目标校验不再重复抛错。
+
 ## [0.4.0] - 2026-12-08
 
 ### 破坏性变更

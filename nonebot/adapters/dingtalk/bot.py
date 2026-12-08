@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 from pathlib import Path
 import time
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 from typing_extensions import override
 
 import anyio
@@ -14,20 +14,10 @@ from nonebot.adapters import Event, Message, MessageSegment, MessageTemplate
 from .config import BotInfo
 from .event import MessageEvent
 from .internal.endpoints.auth import fetch_access_token
+from .internal.endpoints.media import resolve_max_bytes
+from .internal.reply import reply_payload, send_outbound_media, send_template_card
 from .media import DEFAULT_CHUNK_SIZE, MediaType
-from .message import (
-    ActionCard,
-    At,
-    Attachment,
-    Card,
-    Empty,
-    FeedCard,
-    File,
-    Image,
-    Link,
-    Markdown,
-    Text,
-)
+from .message import At, Attachment, Card, File, Image, Text
 
 if TYPE_CHECKING:
     from .adapter import Adapter
@@ -125,9 +115,10 @@ class Bot(BaseBot):
         _validate_proactive_target(group_id, user_ids)
         if group_id is not None:
             return await self.send_group_message(group_id, msg_key, msg_param)
-        if user_ids is None:
-            raise ValueError("Specify exactly one of group_id or user_ids.")
-        return await self.send_private_message(user_ids, msg_key, msg_param)
+        # 校验已保证 group_id 与 user_ids 恰好给定一个。
+        return await self.send_private_message(
+            cast("Sequence[str]", user_ids), msg_key, msg_param
+        )
 
     async def send_link(
         self,
@@ -475,11 +466,7 @@ class Bot(BaseBot):
         chunk_size: int = DEFAULT_CHUNK_SIZE,
     ) -> bytes:
         """流式下载消息附件到内存，max_bytes 双重保护。"""
-        effective_max = (
-            self.adapter.dingtalk_config.dingtalk_max_download_bytes
-            if max_bytes is None
-            else max_bytes
-        )
+        effective_max = resolve_max_bytes(self.adapter, max_bytes)
         return await self.call_api(
             "download_file",
             download_code=_extract_download_code(target, max_bytes=effective_max),
@@ -508,145 +495,6 @@ class Bot(BaseBot):
 
     # ------------------------------------------------------------------- 回复
 
-    async def _send_outbound_media(self, event: MessageEvent, seg: File | Image) -> Any:
-        if event.conversation.kind == "group" and event.conversation.id:
-            target_kwargs: dict[str, Any] = {"group_id": event.conversation.id}
-        elif event.conversation.kind == "private" and event.sender.staff_id:
-            target_kwargs = {"user_ids": [event.sender.staff_id]}
-        else:
-            raise ValueError("Media delivery requires a group ID or private staff ID.")
-
-        if isinstance(seg, File):
-            source: bytes | Path | str
-            if seg.data.get("content") is not None:
-                source = seg.data["content"]
-            elif seg.data.get("path") is not None:
-                source = Path(seg.data["path"])
-            else:
-                source = str(seg.data["media_id"])
-            return await self.send_file(
-                source,
-                filename=seg.data.get("name"),
-                file_type=seg.data.get("file_type"),
-                **target_kwargs,
-            )
-
-        image_source: bytes | Path | str
-        if seg.data.get("content") is not None:
-            image_source = seg.data["content"]
-        elif seg.data.get("path") is not None:
-            image_source = Path(seg.data["path"])
-        elif seg.data.get("url") is not None:
-            image_source = str(seg.data["url"])
-        else:
-            image_source = str(seg.data["media_id"])
-        return await self.send_image(
-            image_source, filename=seg.data.get("name"), **target_kwargs
-        )
-
-    async def _send_card(self, event: MessageEvent, seg: Card) -> Any:
-        if event.conversation.kind == "group" and event.conversation.id:
-            open_space_id = f"dtv1.card//IM_GROUP.{event.conversation.id}"
-            deliver: dict[str, Any] = {
-                "im_group_open_deliver_model": {"robotCode": self.self_id}
-            }
-        elif event.conversation.kind == "private" and event.sender.staff_id:
-            open_space_id = f"dtv1.card//IM_ROBOT.{event.sender.staff_id}"
-            deliver = {"im_robot_open_deliver_model": {"robotCode": self.self_id}}
-        else:
-            raise ValueError("Card delivery requires a group ID or private staff ID.")
-        return await self.create_template_card(
-            seg.data["card_template_id"],
-            seg.data["out_track_id"],
-            open_space_id,
-            card_data=seg.data["card_data"],
-            private_data=seg.data["private_data"],
-            **deliver,
-        )
-
-    @staticmethod
-    def _reply_payload(parts: list[Any]) -> dict[str, Any]:
-        texts = [seg for seg in parts if isinstance(seg, Text)]
-        markdowns = [seg for seg in parts if isinstance(seg, Markdown)]
-        ats = [seg for seg in parts if isinstance(seg, At)]
-        others = [seg for seg in parts if not isinstance(seg, (Text, Markdown, At))]
-
-        if len(others) > 1:
-            raise ValueError("DingTalk replies accept at most one non-text segment.")
-        if markdowns and texts and others:
-            raise ValueError(
-                "Markdown replies cannot be combined with other message types."
-            )
-
-        at_block: dict[str, Any] = {}
-        at_user_ids = list(
-            dict.fromkeys(seg.data["user_id"] for seg in ats if seg.data.get("user_id"))
-        )
-        if at_user_ids:
-            at_block["atUserIds"] = at_user_ids
-        if any(seg.data.get("is_all") for seg in ats):
-            at_block["isAtAll"] = True
-
-        if markdowns:
-            if len(markdowns) > 1:
-                raise ValueError("Send each markdown block separately.")
-            md_text = "\n\n".join(
-                [*[seg.data["text"] for seg in texts], markdowns[0].data["text"]]
-            )
-            payload: dict[str, Any] = {
-                "msgtype": "markdown",
-                "markdown": {
-                    "title": markdowns[0].data["title"],
-                    "text": md_text,
-                },
-            }
-            if at_block:
-                payload["at"] = at_block
-            return payload
-
-        if others:
-            other = others[0]
-            if isinstance(other, Link):
-                link: dict[str, Any] = {
-                    "text": other.data["text"],
-                    "title": other.data["title"],
-                    "messageUrl": other.data["message_url"],
-                }
-                if other.data.get("pic_url"):
-                    link["picUrl"] = other.data["pic_url"]
-                return {"msgtype": "link", "link": link}
-            if isinstance(other, ActionCard):
-                action_card: dict[str, Any] = {
-                    "title": other.data["title"],
-                    "text": other.data["text"],
-                }
-                if other.data.get("buttons"):
-                    action_card["btnOrientation"] = other.data["btn_orientation"]
-                    action_card["btns"] = other.data["buttons"]
-                else:
-                    action_card["singleTitle"] = other.data["single_title"]
-                    action_card["singleURL"] = other.data["single_url"]
-                return {"msgtype": "actionCard", "actionCard": action_card}
-            if isinstance(other, FeedCard):
-                return {
-                    "msgtype": "feedCard",
-                    "feedCard": {"links": other.data["links"]},
-                }
-            if isinstance(other, Empty):
-                return {"msgtype": "empty"}
-            raise ValueError(
-                "Session replies support text, markdown, @mention, link, "
-                "actionCard, feedCard and empty segments only."
-            )
-
-        content = "".join(seg.data["text"] for seg in texts)
-        if not content:
-            raise ValueError("Cannot send an empty text reply.")
-        payload = {"msgtype": "text", "text": {"content": content}}
-        if at_block:
-            payload["at"] = at_block
-        return payload
-
     @override
     async def send(
         self,
@@ -674,7 +522,7 @@ class Bot(BaseBot):
             if any(isinstance(seg, Card) for seg in message):
                 if len(message) != 1:
                     raise ValueError("Send each card as a separate message.")
-                return await self._send_card(event, message[0])
+                return await send_template_card(self, event, message[0])
 
             outbound_media = [
                 seg
@@ -684,8 +532,8 @@ class Bot(BaseBot):
             if outbound_media:
                 if len(message) != 1:
                     raise ValueError("Send each file or image as a separate message.")
-                return await self._send_outbound_media(event, outbound_media[0])
-            parts: list[Any] = list(message)
+                return await send_outbound_media(self, event, outbound_media[0])
+            parts: list[MessageSegment] = list(message)
         else:
             parts = [Text(str(message))]
 
@@ -700,7 +548,7 @@ class Bot(BaseBot):
         return await self.call_api(
             "send",
             webhook=event.session_webhook.get_secret_value(),
-            payload=self._reply_payload(parts),
+            payload=reply_payload(parts),
         )
 
 

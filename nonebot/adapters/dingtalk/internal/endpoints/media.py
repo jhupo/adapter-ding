@@ -26,6 +26,13 @@ async def _resolve_url(adapter: "Adapter", bot: "Bot", download_code: str) -> st
     )
 
 
+def resolve_max_bytes(adapter: "Adapter", max_bytes: int | None) -> int:
+    """未显式指定下载上限时回退到配置项 dingtalk_max_download_bytes。"""
+    if max_bytes is not None:
+        return max_bytes
+    return adapter.dingtalk_config.dingtalk_max_download_bytes
+
+
 async def _upload(
     adapter: "Adapter", bot: "Bot", data: dict[str, Any], token: str
 ) -> str:
@@ -58,15 +65,13 @@ async def file_url(adapter: "Adapter", bot: "Bot", data: dict[str, Any]) -> Any:
 
 async def download(adapter: "Adapter", bot: "Bot", data: dict[str, Any]) -> Any:
     url = await _resolve_url(adapter, bot, data["download_code"])
-    max_bytes = (
-        adapter.dingtalk_config.dingtalk_max_download_bytes
-        if data.get("max_bytes") is None
-        else int(data["max_bytes"])
-    )
+    requested = data.get("max_bytes")
     return await download_bytes(
         adapter,
         url,
-        max_bytes=max_bytes,
+        max_bytes=resolve_max_bytes(
+            adapter, None if requested is None else int(requested)
+        ),
         chunk_size=int(data.get("chunk_size", DEFAULT_CHUNK_SIZE)),
     )
 
