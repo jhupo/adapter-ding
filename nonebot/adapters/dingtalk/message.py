@@ -124,9 +124,7 @@ class MessageSegment(BaseMessageSegment["Message"]):
             return File(path=str(source), name=resolved_name, file_type=resolved_type)
         if isinstance(source, bytes):
             resolved_name = name or "file.bin"
-            resolved_type = (
-                file_type or Path(resolved_name).suffix.lstrip(".") or "bin"
-            )
+            resolved_type = file_type or Path(resolved_name).suffix.lstrip(".") or "bin"
             return File(content=source, name=resolved_name, file_type=resolved_type)
         resolved_name = name or "file.bin"
         resolved_type = file_type or Path(resolved_name).suffix.lstrip(".") or "bin"

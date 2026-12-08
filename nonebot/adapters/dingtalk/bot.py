@@ -426,9 +426,7 @@ class Bot(BaseBot):
             resolved_name = filename or source.name
         else:
             resolved_name = filename or "file.bin"
-        resolved_type = (
-            file_type or Path(resolved_name).suffix.lstrip(".") or "bin"
-        )
+        resolved_type = file_type or Path(resolved_name).suffix.lstrip(".") or "bin"
         media_id = await self._media_id(source, resolved_name, "file")
         return await self._send_template(
             "sampleFile",
@@ -556,9 +554,7 @@ class Bot(BaseBot):
             open_space_id = f"dtv1.card//IM_ROBOT.{event.sender.staff_id}"
             deliver = {"im_robot_open_deliver_model": {"robotCode": self.self_id}}
         else:
-            raise ValueError(
-                "Card delivery requires a group ID or private staff ID."
-            )
+            raise ValueError("Card delivery requires a group ID or private staff ID.")
         return await self.create_template_card(
             seg.data["card_template_id"],
             seg.data["out_track_id"],
@@ -573,9 +569,7 @@ class Bot(BaseBot):
         texts = [seg for seg in parts if isinstance(seg, Text)]
         markdowns = [seg for seg in parts if isinstance(seg, Markdown)]
         ats = [seg for seg in parts if isinstance(seg, At)]
-        others = [
-            seg for seg in parts if not isinstance(seg, (Text, Markdown, At))
-        ]
+        others = [seg for seg in parts if not isinstance(seg, (Text, Markdown, At))]
 
         if len(others) > 1:
             raise ValueError("DingTalk replies accept at most one non-text segment.")
@@ -586,9 +580,7 @@ class Bot(BaseBot):
 
         at_block: dict[str, Any] = {}
         at_user_ids = list(
-            dict.fromkeys(
-                seg.data["user_id"] for seg in ats if seg.data.get("user_id")
-            )
+            dict.fromkeys(seg.data["user_id"] for seg in ats if seg.data.get("user_id"))
         )
         if at_user_ids:
             at_block["atUserIds"] = at_user_ids

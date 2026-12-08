@@ -121,7 +121,9 @@ await bot.update_template_card(event.out_track_id, {"title": "已处理"})
 ### 主动发送
 
 ```python
-receipt = await bot.send_group_message("openConversationId", "sampleText", {"content": "处理完成"})
+receipt = await bot.send_group_message(
+    "openConversationId", "sampleText", {"content": "处理完成"}
+)
 ```
 
 单聊使用 `bot.send_private_message(["staffId"], ...)`。批量单聊应检查回执中的 `invalidStaffIdList` 与 `flowControlledStaffIdList`，逐个判断无效或被限流的接收人，避免重发给已成功的成员。消息标识见 `processQueryKey`。[群聊发送](https://open.dingtalk.com/document/development/the-robot-sends-a-group-message) · [批量单聊](https://open.dingtalk.com/document/development/chatbots-send-one-on-one-chat-messages-in-batches)

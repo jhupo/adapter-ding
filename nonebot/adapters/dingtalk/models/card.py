@@ -39,9 +39,9 @@ class TemplateCardCallback(BaseModel):
     def conversation(self) -> Conversation:
         space, identifier = self.space_type, self.space_id
         if self.open_space_id.startswith("dtv1.card//"):
-            kind, sep, value = self.open_space_id.removeprefix(
-                "dtv1.card//"
-            ).partition(".")
+            kind, sep, value = self.open_space_id.removeprefix("dtv1.card//").partition(
+                "."
+            )
             if sep and value:
                 space, identifier = kind, value
         kind = {

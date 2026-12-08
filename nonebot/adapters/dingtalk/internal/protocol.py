@@ -166,9 +166,7 @@ def decode(raw: str | bytes) -> StreamFrame:
 
     spec_version = payload.get("specVersion")
     if spec_version != SPEC_VERSION:
-        raise StreamProtocolError(
-            f"Unsupported Stream specVersion: {spec_version!r}"
-        )
+        raise StreamProtocolError(f"Unsupported Stream specVersion: {spec_version!r}")
 
     raw_headers = payload.get("headers")
     if not isinstance(raw_headers, dict):

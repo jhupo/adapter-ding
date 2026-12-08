@@ -22,4 +22,4 @@ jobs:
         shell: bash
         run: |
           uv build
-          uv run --isolated --no-project --with "$(ls dist/*.whl)[httpx]" --with pytest python -I -m pytest tests/test_websocket.py
+          uv run --isolated --no-project --with "$(ls dist/*.whl)[httpx]" --with pytest python -I -m pytest tests/test_message_segments.py

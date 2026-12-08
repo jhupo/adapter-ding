@@ -91,9 +91,7 @@ async def send_message(adapter: "Adapter", bot: "Bot", data: dict[str, Any]) -> 
     if cool_app_code is not None:
         body["coolAppCode"] = _require_text(cool_app_code, "cool_app_code")
 
-    receipt = await request_json(
-        adapter, path, body, token=await bot.access_token()
-    )
+    receipt = await request_json(adapter, path, body, token=await bot.access_token())
     query_key = receipt.get("processQueryKey")
     has_rejected = rejected_users and any(
         isinstance(receipt.get(field), list) and receipt[field]

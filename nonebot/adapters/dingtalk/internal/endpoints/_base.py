@@ -71,9 +71,7 @@ def require_id_list(
         or not minimum <= len(value) <= maximum
         or not all(isinstance(item, str) and item.strip() for item in value)
     ):
-        raise ValueError(
-            f"{label} must contain {minimum} to {maximum} non-empty IDs."
-        )
+        raise ValueError(f"{label} must contain {minimum} to {maximum} non-empty IDs.")
     return list(value)
 
 

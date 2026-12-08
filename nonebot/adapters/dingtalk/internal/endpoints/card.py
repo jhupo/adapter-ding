@@ -61,9 +61,7 @@ def _validate_deliver_models(
     spaces: set[str], group_model: Any, robot_model: Any
 ) -> None:
     if group_model is not None and _GROUP_SPACE not in spaces:
-        raise ValueError(
-            "im_group_open_deliver_model requires an IM_GROUP open space."
-        )
+        raise ValueError("im_group_open_deliver_model requires an IM_GROUP open space.")
     if robot_model is not None and not (spaces & _ROBOT_SPACES):
         raise ValueError(
             "im_robot_open_deliver_model requires an IM_ROBOT or IM_SINGLE open space."

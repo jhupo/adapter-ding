@@ -85,9 +85,7 @@ class StreamClient:
         while True:
             try:
                 url = await self._open()
-                timeout = Timeout(
-                    total=None, connect=self._request_timeout, close=10
-                )
+                timeout = Timeout(total=None, connect=self._request_timeout, close=10)
                 async with self._websocket.websocket(
                     Request("GET", url, timeout=timeout)
                 ) as ws:
@@ -108,8 +106,7 @@ class StreamClient:
             except Exception as exc:
                 log(
                     "WARNING",
-                    f"Stream error for {self._client_id}: "
-                    f"{type(exc).__name__}: {exc}",
+                    f"Stream error for {self._client_id}: {type(exc).__name__}: {exc}",
                 )
             await anyio.sleep(delay + secrets.randbelow(500) / 1000)
             delay = min(delay * 2, _MAX_RECONNECT_DELAY)
