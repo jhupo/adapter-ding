@@ -1,13 +1,16 @@
-"""DingTalk message sequence and its typed segments."""
+"""钉钉消息序列与全部消息段。"""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path
+import re
 from typing import Any, ClassVar, Literal
 
 from nonebot.adapters import Message as BaseMessage
 from nonebot.adapters import MessageSegment as BaseMessageSegment
 
 from .models.robot import RobotCallback
+
+_BOT_MENTION_PREFIX = re.compile(r"^\s*@机器人\s*")
 
 
 class MessageSegment(BaseMessageSegment["Message"]):
@@ -58,17 +61,55 @@ class MessageSegment(BaseMessageSegment["Message"]):
 
     @staticmethod
     def card(
-        messages: list[dict[str, Any]],
-        summary: str,
-        annotations: list[dict[str, str]] | None = None,
-        flow_status: Literal["PROCESSING", "FINISH", "CONFIRMING"] = "FINISH",
+        card_template_id: str,
+        out_track_id: str,
+        *,
+        card_data: dict[str, Any] | None = None,
+        private_data: dict[str, Any] | None = None,
     ) -> "Card":
         return Card(
-            messages=messages,
-            summary=summary,
-            annotations=annotations,
-            flow_status=flow_status,
+            card_template_id,
+            out_track_id,
+            card_data=card_data,
+            private_data=private_data,
         )
+
+    @staticmethod
+    def link(
+        text: str,
+        title: str,
+        message_url: str,
+        *,
+        pic_url: str | None = None,
+    ) -> "Link":
+        return Link(text=text, title=title, message_url=message_url, pic_url=pic_url)
+
+    @staticmethod
+    def action_card(
+        title: str,
+        text: str,
+        *,
+        single_title: str | None = None,
+        single_url: str | None = None,
+        buttons: Sequence[tuple[str, str]] | None = None,
+        btn_orientation: Literal["0", "1"] = "0",
+    ) -> "ActionCard":
+        return ActionCard(
+            title=title,
+            text=text,
+            single_title=single_title,
+            single_url=single_url,
+            buttons=buttons,
+            btn_orientation=btn_orientation,
+        )
+
+    @staticmethod
+    def feed_card(links: Sequence[dict[str, str]]) -> "FeedCard":
+        return FeedCard(links=links)
+
+    @staticmethod
+    def empty() -> "Empty":
+        return Empty()
 
     @staticmethod
     def file(
@@ -114,7 +155,7 @@ class Text(MessageSegment):
 
 
 class Markdown(MessageSegment):
-    """DingTalk Markdown reply segment."""
+    """钉钉 Markdown 回复段。"""
 
     kind = "markdown"
 
@@ -125,7 +166,7 @@ class Markdown(MessageSegment):
 
 
 class At(MessageSegment):
-    """DingTalk @mention segment for staff IDs or @all."""
+    """钉钉 @ 段：staffId 或 @所有人。"""
 
     kind = "at"
 
@@ -139,32 +180,114 @@ class At(MessageSegment):
 
 
 class Card(MessageSegment):
-    """One A2UI card, defined by an ordered array of v1.0 messages."""
+    """新版卡片平台的模板卡片（回调固定走 Stream）。"""
 
     kind = "card"
 
     def __init__(
         self,
-        messages: list[dict[str, Any]],
-        summary: str,
-        annotations: list[dict[str, str]] | None = None,
-        flow_status: Literal["PROCESSING", "FINISH", "CONFIRMING"] = "FINISH",
+        card_template_id: str,
+        out_track_id: str,
+        *,
+        card_data: dict[str, Any] | None = None,
+        private_data: dict[str, Any] | None = None,
     ) -> None:
-        if (
-            not isinstance(messages, list)
-            or not messages
-            or not all(
-                isinstance(item, dict) and item.get("version") == "v1.0"
-                for item in messages
-            )
-        ):
-            raise ValueError("Expected a non-empty array of A2UI v1.0 messages.")
+        if not isinstance(card_template_id, str) or not card_template_id.strip():
+            raise ValueError("Card requires a non-empty card_template_id.")
+        if not isinstance(out_track_id, str) or not out_track_id.strip():
+            raise ValueError("Card requires a non-empty out_track_id.")
         super().__init__(
-            messages=messages,
-            summary=summary,
-            annotations=annotations or [],
-            flow_status=flow_status,
+            card_template_id=card_template_id.strip(),
+            out_track_id=out_track_id.strip(),
+            card_data=card_data or {},
+            private_data=private_data or {},
         )
+
+
+class Link(MessageSegment):
+    """链接消息段（不支持 @人）。"""
+
+    kind = "link"
+
+    def __init__(
+        self,
+        text: str,
+        title: str,
+        message_url: str,
+        *,
+        pic_url: str | None = None,
+    ) -> None:
+        if not text or not title or not message_url:
+            raise ValueError("Link requires non-empty text, title and message_url.")
+        super().__init__(
+            text=text, title=title, message_url=message_url, pic_url=pic_url
+        )
+
+
+class ActionCard(MessageSegment):
+    """整体跳转或独立跳转的 actionCard 消息段（不支持 @人）。"""
+
+    kind = "action_card"
+
+    def __init__(
+        self,
+        title: str,
+        text: str,
+        *,
+        single_title: str | None = None,
+        single_url: str | None = None,
+        buttons: Sequence[tuple[str, str]] | None = None,
+        btn_orientation: Literal["0", "1"] = "0",
+    ) -> None:
+        if not title or not text:
+            raise ValueError("ActionCard requires non-empty title and text.")
+        whole = single_title is not None or single_url is not None
+        if whole and buttons:
+            raise ValueError(
+                "ActionCard takes either single_title/single_url or buttons."
+            )
+        if whole and not (single_title and single_url):
+            raise ValueError("ActionCard single jump requires title and URL.")
+        if not whole and not buttons:
+            raise ValueError("ActionCard requires single jump or buttons.")
+        if btn_orientation not in ("0", "1"):
+            raise ValueError("btn_orientation must be '0' or '1'.")
+        super().__init__(
+            title=title,
+            text=text,
+            single_title=single_title,
+            single_url=single_url,
+            buttons=[
+                {"title": button_title, "actionURL": action_url}
+                for button_title, action_url in (buttons or ())
+            ],
+            btn_orientation=btn_orientation,
+        )
+
+
+class FeedCard(MessageSegment):
+    """feedCard 消息段（不支持 @人）。"""
+
+    kind = "feed_card"
+
+    def __init__(self, links: Sequence[dict[str, str]]) -> None:
+        if not links or not all(
+            isinstance(item, dict)
+            and item.get("title")
+            and item.get("messageURL")
+            and item.get("picURL")
+            for item in links
+        ):
+            raise ValueError(
+                "FeedCard requires links with title, messageURL and picURL."
+            )
+        super().__init__(links=[dict(item) for item in links])
+
+
+class Empty(MessageSegment):
+    """空消息段：回复 `{"msgtype": "empty"}`，不产生可见消息。"""
+
+    kind = "empty"
 
 
 class Attachment(MessageSegment):
@@ -216,7 +339,21 @@ class Unknown(MessageSegment):
 
 SEGMENT_TYPES = {
     cls.kind: cls
-    for cls in (Text, Markdown, At, Card, Image, File, Audio, Video, Unknown)
+    for cls in (
+        Text,
+        Markdown,
+        At,
+        Card,
+        Link,
+        ActionCard,
+        FeedCard,
+        Empty,
+        Image,
+        File,
+        Audio,
+        Video,
+        Unknown,
+    )
 }
 
 
@@ -231,17 +368,32 @@ class Message(BaseMessage[MessageSegment]):
 
     @classmethod
     def from_callback(cls, callback: RobotCallback) -> "Message":
+        if callback.is_overflow:
+            return cls()
+
         content = callback.content
         group = callback.conversation_type == "2"
-        if callback.msgtype == "text":
-            text = callback.text.get("content", "")
-            return cls(Text(text.lstrip() if group else text))
         segments = cls()
+
+        for user in callback.mentions:
+            if callback.chatbot_user_id and user.id == callback.chatbot_user_id:
+                continue
+            if user_id := user.staff_id or user.id:
+                segments.append(At(user_id=user_id))
+
+        if callback.msgtype == "text":
+            text = _BOT_MENTION_PREFIX.sub(
+                "", callback.text.get("content", ""), count=1
+            )
+            segments.append(Text(text.lstrip() if group else text))
+            return segments
+
         if callback.msgtype == "richText":
-            first_text = True
             items = content.get("richText")
             if not isinstance(items, list):
-                return cls(Unknown(msgtype=callback.msgtype, content=content))
+                segments.append(Unknown(msgtype=callback.msgtype, content=content))
+                return segments
+            first_text = True
             for item in items:
                 if not isinstance(item, dict):
                     continue
@@ -256,7 +408,9 @@ class Message(BaseMessage[MessageSegment]):
                     segments.append(Image(download_code=code))
                 else:
                     segments.append(Unknown(content=item))
-        elif segment := {
+            return segments or cls(Unknown(msgtype=callback.msgtype, content=content))
+
+        if segment := {
             "picture": Image,
             "file": File,
             "audio": Audio,
@@ -273,4 +427,7 @@ class Message(BaseMessage[MessageSegment]):
                     video_type=content.get("videoType"),
                 )
             )
-        return segments or cls(Unknown(msgtype=callback.msgtype, content=content))
+            return segments
+
+        segments.append(Unknown(msgtype=callback.msgtype, content=content))
+        return segments

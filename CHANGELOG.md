@@ -4,6 +4,30 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-08
+
+### 破坏性变更
+
+- 卡片只支持新版卡片平台的模板卡片：删除 AI/A2UI 卡片接口与模型，删除 `bot.send_card()`、`bot.update_card()`、`call_api("send_card")`、`call_api("update_card")` 与旧 `Card(messages, summary=..., annotations=..., flow_status=...)` 签名。新签名：`MessageSegment.card(card_template_id, out_track_id, *, card_data, private_data)`，更新用 `bot.update_template_card()`。
+- 事件订阅与卡片回调只走 Stream：删除 `bot.register_card_callbacks()`、`call_api("register_card_callbacks")` 与 `POST /v1.0/card/callbacks/register`，`create_template_card()` 与 `Card` 段不再接受 `callback_type` / `callback_route_key`，创建请求固定 `callbackType: "STREAM"`。
+- `CardCallbackEvent` 字段重写：`action_name`、`context` 移除，改为 `action_ids`、`params`、`content`；事件类型为 `notice`。
+- 内部实现下沉到 `internal/`：`models/payload.py` 删除，协议与连接迁到 `internal/protocol.py`、`internal/stream.py`，接口处理器迁到 `internal/endpoints/`。`Adapter` 不再暴露 `request_json()` 与 `_api_*` 方法。
+- `bot.send()` 去掉 `at_all` 参数，保留 `at_sender`。
+
+### 新增
+
+- 新版模板卡片：创建并投放（`POST /v1.0/card/instances/createAndDeliver`）与实例更新（`PUT /v1.0/card/instances`），投放失败项抛 `CardDeliveryError`。
+- 20 个类型化订阅事件（`events.py`），按 `headers.eventType` 路由，未注册事件回退 `SubscriptionEvent`。
+- 消息段新增 `Link`、`ActionCard`、`FeedCard`、`Empty`；回复面支持 link、actionCard、feedCard、empty，出站图片/文件自动改走主动发送。
+- 新增异常 `ApiRejected`（新网关业务错误码）。
+- 新增配置项 `dingtalk_event_subscriptions`（默认 `["*"]`，支持 Glob）与 `dingtalk_request_timeout`。
+- 新增权限 `GROUP_MEMBER`、`EXTERNAL`。
+
+### 修复
+
+- Stream 协议：校验 `specVersion`；CALLBACK ACK 的 data 由 `{"response": null}` 改为 `{}`；未知 topic 回 404（原先 500）；先 ACK 再去重与分发；去重键按帧类型区分；握手带 `localIp` 与事件订阅。
+- 媒体上传在 token 失效（40001/40014）时用 `gettoken` 回退重试一次；下载落盘按文件名或 `Content-Disposition` 修正 `.file` 扩展名，失败清理临时文件。
+
 ## [0.2.1] - 2026-12-02
 
 - 损坏的 Stream JSON 报文不会导致重连。可识别的回调中，带有效消息 ID 的损坏报文会收到失败 ACK。

@@ -1,17 +1,19 @@
-"""Media upload and bounded streaming file download helpers for DingTalk."""
+"""媒体上传与受限流式下载的纯函数实现。"""
 
 from collections.abc import AsyncIterator
-import json
 import mimetypes
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+import re
+from typing import TYPE_CHECKING, Literal
+from urllib.parse import unquote
 from uuid import uuid4
 
 import anyio
-from nonebot.drivers import HTTPClientMixin, Request, Response, Timeout
+from nonebot.drivers import HTTPClientMixin, Request, Timeout
 from yarl import URL
 
-from .exception import NetworkFailure, ReplyRejected, StreamProtocolError
+from .exception import NetworkFailure, StreamProtocolError
+from .internal.endpoints._base import parse_errcode_receipt, request_json
 
 if TYPE_CHECKING:
     from .adapter import Adapter
@@ -26,21 +28,8 @@ MEDIA_UPLOAD_LIMITS: dict[MediaType, int] = {
 }
 DEFAULT_CHUNK_SIZE = 65536
 MEDIA_TIMEOUT = 60.0
-
-
-def parse_errcode_receipt(response: Response, *, label: str) -> dict[str, Any]:
-    """Validate an oapi.dingtalk.com JSON response containing an integer errcode."""
-    if not 200 <= response.status_code < 300:
-        raise NetworkFailure(f"DingTalk {label} failed (HTTP {response.status_code}).")
-    try:
-        receipt = json.loads(response.content or b"null")
-    except (UnicodeDecodeError, ValueError) as exc:
-        raise StreamProtocolError(f"Invalid DingTalk {label} receipt.") from exc
-    if not isinstance(receipt, dict) or "errcode" not in receipt:
-        raise StreamProtocolError(f"Invalid DingTalk {label} receipt.")
-    if receipt["errcode"] != 0:
-        raise ReplyRejected(int(receipt["errcode"]))
-    return receipt
+TOKEN_EXPIRED_ERRCODES = frozenset({40001, 40014})
+_DISPOSITION_FILENAME = re.compile(r"filename\*?=(?:UTF-8'')?\"?([^\";]+)", re.I)
 
 
 def _validate_download_url(raw_url: str, label: str) -> URL:
@@ -81,7 +70,7 @@ async def upload_media(
     media_type: MediaType = "file",
     content_type: str | None = None,
 ) -> str:
-    """Upload a media payload to DingTalk and return its media_id."""
+    """上传媒体并返回 media_id。"""
     if media_type not in MEDIA_UPLOAD_LIMITS:
         raise ValueError(f"Unsupported DingTalk media type: {media_type}")
     clean_name = Path(filename).name.strip()
@@ -125,11 +114,12 @@ async def get_file_download_url(
     token: str,
     download_code: str,
 ) -> str:
-    """Exchange a robot message downloadCode for a temporary downloadUrl."""
+    """把消息里的 downloadCode 换成临时 downloadUrl。"""
     code = download_code.strip()
     if not code:
         raise ValueError("download_code must be a non-empty string.")
-    receipt = await adapter.request_json(
+    receipt = await request_json(
+        adapter,
         "/v1.0/robot/messageFiles/download",
         {"downloadCode": code, "robotCode": robot_code},
         token=token,
@@ -148,6 +138,7 @@ async def _iter_download_chunks(
     *,
     max_bytes: int,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
+    headers_out: dict[str, str] | None = None,
 ) -> AsyncIterator[bytes]:
     url = _validate_download_url(download_url, "download")
     if not isinstance(adapter.driver, HTTPClientMixin):
@@ -160,6 +151,8 @@ async def _iter_download_chunks(
             raise NetworkFailure(
                 f"DingTalk file download failed (HTTP {resp.status_code})."
             )
+        if headers_out is not None and not headers_out:
+            headers_out.update({k.lower(): v for k, v in dict(resp.headers).items()})
         _check_content_length(resp.headers, max_bytes)
         chunk = resp.content or b""
         if isinstance(chunk, str):
@@ -180,13 +173,27 @@ async def download_bytes(
     max_bytes: int,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
 ) -> bytes:
-    """Stream-download a DingTalk file into memory with strict max_bytes protection."""
+    """把钉钉文件流式下载到内存，max_bytes 双重保护。"""
     buf = bytearray()
     async for chunk in _iter_download_chunks(
         adapter, download_url, max_bytes=max_bytes, chunk_size=chunk_size
     ):
         buf.extend(chunk)
     return bytes(buf)
+
+
+def _resolve_suffix(filename: str | None, disposition: str | None) -> str | None:
+    if filename:
+        suffix = Path(filename).suffix
+        if suffix:
+            return suffix
+    if disposition:
+        matched = _DISPOSITION_FILENAME.search(disposition)
+        if matched:
+            suffix = Path(unquote(matched.group(1).strip())).suffix
+            if suffix:
+                return suffix
+    return None
 
 
 async def download_to_path(
@@ -196,20 +203,44 @@ async def download_to_path(
     *,
     max_bytes: int,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
+    filename: str | None = None,
 ) -> int:
-    """Stream-download a DingTalk file directly to disk with O(1) memory usage."""
+    """把钉钉文件流式落盘（O(1) 内存），`.file` 落地名按来源修正扩展名。"""
     await anyio.Path(dest.parent).mkdir(parents=True, exist_ok=True)
     tmp_path = dest.parent / f".{dest.name}.{uuid4().hex}.part"
+    headers: dict[str, str] = {}
     written = 0
     try:
         async with await anyio.open_file(tmp_path, "wb") as fh:
             async for chunk in _iter_download_chunks(
-                adapter, download_url, max_bytes=max_bytes, chunk_size=chunk_size
+                adapter,
+                download_url,
+                max_bytes=max_bytes,
+                chunk_size=chunk_size,
+                headers_out=headers,
             ):
                 await fh.write(chunk)
                 written += len(chunk)
-        await anyio.to_thread.run_sync(tmp_path.replace, dest)
+        target = dest
+        if dest.suffix == ".file":
+            suffix = _resolve_suffix(filename, headers.get("content-disposition"))
+            if suffix:
+                target = dest.with_suffix(suffix)
+        await anyio.to_thread.run_sync(tmp_path.replace, target)
         return written
     except BaseException:
         await anyio.Path(tmp_path).unlink(missing_ok=True)
         raise
+
+
+__all__ = [
+    "DEFAULT_CHUNK_SIZE",
+    "MEDIA_TIMEOUT",
+    "MEDIA_UPLOAD_LIMITS",
+    "TOKEN_EXPIRED_ERRCODES",
+    "MediaType",
+    "download_bytes",
+    "download_to_path",
+    "get_file_download_url",
+    "upload_media",
+]

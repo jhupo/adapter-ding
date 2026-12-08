@@ -151,3 +151,40 @@ def callbacks():
     return json.loads(
         (Path(__file__).parent / "fixtures/callbacks.json").read_text(encoding="utf8")
     )
+
+
+def json_response(status_code: int = 200, body: Any = None, headers=None) -> Response:
+    return Response(
+        status_code,
+        content=json.dumps({} if body is None else body).encode(),
+        headers=headers,
+    )
+
+
+@pytest.fixture
+def api_factory(driver_factory, monkeypatch):
+    """构造 Adapter/Bot，并把 `adapter.request` 换成按顺序出队的假响应。"""
+
+    def create(responses):
+        from nonebot.adapters.dingtalk import Adapter, Bot
+        from nonebot.adapters.dingtalk.config import BotInfo
+
+        driver = driver_factory([])
+        adapter = Adapter(driver)
+        bot = Bot(adapter, BotInfo(client_id="bot", client_secret="secret"))
+        bot._token = "token"
+        bot._token_expires = float("inf")
+        queue = list(responses)
+        calls: list[Request] = []
+
+        async def request(setup: Request) -> Response:
+            calls.append(setup)
+            if not queue:
+                raise AssertionError(f"Unexpected request to {setup.url}")
+            item = queue.pop(0)
+            return item() if callable(item) else item
+
+        monkeypatch.setattr(adapter, "request", request)
+        return adapter, bot, calls, queue
+
+    return create

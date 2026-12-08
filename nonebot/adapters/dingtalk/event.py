@@ -1,22 +1,28 @@
-"""NoneBot events constructed from DingTalk Stream callbacks."""
+"""由钉钉 Stream 回调构造的 NoneBot 事件。"""
 
-from typing import Any
+from typing import Any, ClassVar
 
 from pydantic import Field, SecretStr
 
 from nonebot.adapters import Event as BaseEvent
 
+from .internal.protocol import FrameType, StreamFrame, StreamTopic
 from .message import Message
-from .models.card import A2UIEvent, CardAction, CardCallback
-from .models.payload import FrameType, StreamFrame, StreamTopic
+from .models.card import CardPrivateData, TemplateCardCallback
 from .models.robot import Conversation, RobotCallback, Sender
 
 
 class Event(BaseEvent):
     self_id: str
 
+    TYPE: ClassVar[str] = "event"
+    EVENT_NAME: ClassVar[str | None] = None
+
+    def get_type(self) -> str:
+        return self.TYPE
+
     def get_event_name(self) -> str:
-        return self.get_type()
+        return self.EVENT_NAME or self.get_type()
 
     def get_user_id(self) -> str:
         raise ValueError("This event has no sender ID.")
@@ -57,15 +63,19 @@ class ConversationEvent(Event):
 
 
 class MessageEvent(ConversationEvent):
+    TYPE: ClassVar[str] = "message"
+
     msg_id: str
     msgtype: str
     message: Message
     mentioned: bool
     session_webhook: SecretStr | None = Field(exclude=True, repr=False)
     expires_at: int | None
-
-    def get_type(self) -> str:
-        return "message"
+    create_at: int | None = None
+    robot_code: str | None = None
+    sender_platform: str | None = None
+    is_overflow: bool = False
+    error_message: str | None = None
 
     def get_event_name(self) -> str:
         return f"message.{self.conversation.kind}.{self.msgtype}"
@@ -78,100 +88,116 @@ class MessageEvent(ConversationEvent):
 
 
 class PrivateMessageEvent(MessageEvent):
-    """Direct message to the robot."""
+    """发给机器人的单聊消息。"""
 
 
 class GroupMessageEvent(MessageEvent):
-    """Message sent in a group conversation."""
+    """群会话中的消息。"""
 
 
 class NoticeEvent(Event):
-    def get_type(self) -> str:
-        return "notice"
+    TYPE: ClassVar[str] = "notice"
 
 
 class SubscriptionEvent(NoticeEvent):
-    event_type: str = Field(min_length=1)
-    event_id: str = Field(min_length=1)
+    event_type: str = ""
+    event_id: str = ""
     corp_id: str | None
     born_time: int | None
     data: dict[str, Any] = Field(repr=False)
 
     def get_event_name(self) -> str:
-        return f"notice.{self.event_type}"
+        return f"notice.{self.EVENT_NAME or self.event_type}"
 
 
 class CardCallbackEvent(ConversationEvent, NoticeEvent):
-    event_id: str | None = None
+    """模板卡片的按钮点击或表单提交回调。"""
+
+    EVENT_NAME: ClassVar[str] = "notice.card_callback"
+
     out_track_id: str
-    action_ids: list[str]
-    params: dict[str, Any]
+    corp_id: str | None = None
+    action_ids: list[str] = Field(default_factory=list)
+    params: dict[str, Any] = Field(default_factory=dict)
     content: dict[str, Any] = Field(repr=False)
-
-    action_name: str | None
-    context: dict[str, Any] = Field(repr=False)
-
-    def get_event_name(self) -> str:
-        return "notice.card_callback"
 
     def is_tome(self) -> bool:
         return True
 
 
+def _message_event(frame: StreamFrame, self_id: str) -> MessageEvent:
+    raw = RobotCallback.model_validate(frame.data)
+    kind, cls = {
+        "1": ("private", PrivateMessageEvent),
+        "2": ("group", GroupMessageEvent),
+    }.get(raw.conversation_type, ("unknown", MessageEvent))
+    return cls(
+        self_id=self_id,
+        sender=raw.sender(),
+        conversation=Conversation(
+            kind=kind, id=raw.conversation_id, name=raw.conversation_title
+        ),
+        msg_id=raw.msg_id,
+        msgtype=raw.msgtype,
+        message=Message.from_callback(raw),
+        mentioned=raw.mentioned
+        or bool(
+            raw.chatbot_user_id
+            and any(user.id == raw.chatbot_user_id for user in raw.mentions)
+        ),
+        session_webhook=raw.webhook,
+        expires_at=raw.expires_at,
+        create_at=raw.create_at,
+        robot_code=raw.robot_code,
+        sender_platform=raw.sender_platform,
+        is_overflow=raw.is_overflow,
+        error_message=raw.error_message,
+    )
+
+
+def _card_callback_event(frame: StreamFrame, self_id: str) -> CardCallbackEvent:
+    card = TemplateCardCallback.model_validate(frame.data)
+    private = CardPrivateData.model_validate(card.content.get("cardPrivateData", {}))
+    return CardCallbackEvent(
+        self_id=self_id,
+        sender=Sender(id=card.user_id),
+        conversation=card.conversation(),
+        out_track_id=card.out_track_id,
+        corp_id=card.corp_id,
+        action_ids=private.action_ids,
+        params=private.params,
+        content=card.content,
+    )
+
+
+def _subscription_event(frame: StreamFrame, self_id: str) -> SubscriptionEvent:
+    from .events import SUBSCRIPTION_EVENTS
+
+    headers = frame.headers
+    # 只认 headers.eventType，不读事件体里的冗余字段。
+    event_type = headers.event_type or ""
+    cls = SUBSCRIPTION_EVENTS.get(event_type, SubscriptionEvent)
+    data = frame.data or {}
+    # data 键按别名填充类型化字段；基类字段在最后覆盖同名数据键。
+    payload: dict[str, Any] = {
+        **data,
+        "self_id": self_id,
+        "event_type": event_type,
+        "event_id": headers.event_id or "",
+        "corp_id": headers.event_corp_id,
+        "born_time": headers.event_born_time,
+        "data": data,
+    }
+    return cls.model_validate(payload)
+
+
 def parse_event(frame: StreamFrame, self_id: str) -> Event | None:
     if frame.type == FrameType.EVENT:
-        return SubscriptionEvent(
-            self_id=self_id,
-            event_type=frame.headers.get("eventType"),
-            event_id=frame.headers.get("eventId"),
-            corp_id=frame.headers.get("eventCorpId"),
-            born_time=frame.headers.get("eventBornTime"),
-            data=frame.data,
-        )
+        return _subscription_event(frame, self_id)
     if frame.type != FrameType.CALLBACK:
         return None
     if frame.topic == StreamTopic.BOT_MESSAGE:
-        raw = RobotCallback.model_validate(frame.data)
-        kind, cls = {
-            "1": ("private", PrivateMessageEvent),
-            "2": ("group", GroupMessageEvent),
-        }.get(raw.conversation_type, ("unknown", MessageEvent))
-        return cls(
-            self_id=self_id,
-            sender=raw.sender(),
-            conversation=Conversation(
-                kind=kind, id=raw.conversation_id, name=raw.conversation_title
-            ),
-            msg_id=raw.msg_id,
-            msgtype=raw.msgtype,
-            message=Message.from_callback(raw),
-            mentioned=raw.mentioned
-            or bool(
-                raw.chatbot_user_id
-                and any(user.id == raw.chatbot_user_id for user in raw.mentions)
-            ),
-            session_webhook=raw.webhook,
-            expires_at=raw.expires_at,
-        )
+        return _message_event(frame, self_id)
     if frame.topic == StreamTopic.CARD_CALLBACK:
-        card = CardCallback.model_validate(frame.data)
-        private = CardAction.model_validate(card.content.get("cardPrivateData", {}))
-        envelope = card.content.get("a2uiEvent", {})
-        a2ui = (
-            A2UIEvent.model_validate_json(envelope)
-            if isinstance(envelope, str)
-            else A2UIEvent.model_validate(envelope)
-        )
-        return CardCallbackEvent(
-            self_id=self_id,
-            event_id=card.content.get("eventId"),
-            sender=Sender(id=card.user_id),
-            conversation=card.conversation(),
-            out_track_id=card.out_track_id,
-            action_ids=private.action_ids,
-            params=private.params,
-            content=card.content,
-            action_name=a2ui.action.name,
-            context=a2ui.action.context,
-        )
+        return _card_callback_event(frame, self_id)
     return None

@@ -41,3 +41,22 @@ class ReplyRejected(ActionFailed):
     def __init__(self, code: int) -> None:
         super().__init__("dingtalk", f"DingTalk rejected the reply (errcode={code}).")
         self.code = code
+
+
+class ApiRejected(ActionFailed):
+    """新网关返回的业务错误码。"""
+
+    def __init__(self, code: str) -> None:
+        super().__init__("dingtalk", f"DingTalk rejected the request (code={code}).")
+        self.code = code
+
+
+class CardDeliveryError(ActionFailed):
+    """卡片投放回执中存在失败项。"""
+
+    def __init__(self, failures: list[dict]) -> None:
+        super().__init__(
+            "dingtalk",
+            f"DingTalk failed to deliver {len(failures)} card instance(s).",
+        )
+        self.failures = failures

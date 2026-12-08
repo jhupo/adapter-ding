@@ -1,13 +1,35 @@
 # Stream 收发流程
 
-每个 Client ID 对应一个 Bot。适配器向钉钉 `/v1.0/gateway/connections/open` 申请票据，订阅机器人消息、卡片回调和开放平台事件，随后用票据建立 WebSocket。连接成功调用 `bot_connect()`，连接退出调用 `bot_disconnect()`。平台主动要求断开时立即重新申请票据，异常断线则退避重试。
+每个 Client ID 对一个 Bot。`internal/stream.py` 的 `StreamClient` 向钉钉 `/v1.0/gateway/connections/open` 申请一次性票据（有效期 90s），握手体带 `clientId`/`clientSecret`/`subscriptions`/`ua`/`localIp`，随后用票据建立 WebSocket。连接成功回调 `bot_connect()`，连接退出回调 `bot_disconnect()`。平台下发 `SYSTEM/disconnect` 时不 ACK 并立即重新握手；异常断线按 1s→30s 退避加抖动重试。[钉钉 Stream 模式推送服务](https://open.dingtalk.com/document/development/develop-stream-mode-push-server)
 
-开放平台事件使用 `EVENT` 帧，握手 topic 为 `*`。事件名取自帧头 `eventType`，相同 `eventId` 在机器人的去重窗口内只派发一次。提交到 NoneBot 任务组后回复 `SUCCESS`，报文无法解析时回复 `LATER`。确认表示适配器已接收，插件需要持久化或重试的业务由插件处理。[钉钉事件推送服务](https://open.dingtalk.com/document/development/develop-stream-mode-push-server)
+## 帧与 ACK 时序
 
-收到系统 ping 时在原连接回复 ACK。适配器根据回调 topic 构造消息或卡片事件，提交到 NoneBot 任务组后确认收包。解析失败的已识别回调返回失败 ACK。同一机器人的重复投递在去重窗口内只派发一次。不同 Bot 独立去重，收包循环继续读取下一帧。
+`internal/protocol.py` 负责纯协议处理：校验 `specVersion == "1.0"`、建模 `headers`、解码 `data`（对象或 JSON 字符串）、生成 ACK 与幂等键。
 
-卡片点击优先按卡片 ID 和 `content.eventId` 去重。缺少点击事件 ID 时回退到 Stream 帧的 `messageId`。插件可读取 `event.event_id`，在需要跨进程或重启去重时保存它。
+- `SYSTEM/ping`：原样回传 `data`，`messageId` 不变。
+- `SYSTEM/disconnect`：不 ACK，直接重新握手。
+- `CALLBACK`（机器人消息、卡片回调）：ACK 的 `data` 为 `{}`。
+- `EVENT`：ACK 的 `data` 为 `{"status": "SUCCESS"}`。
+- 未订阅的 topic：ACK `code=404`。
 
-消息回复由 Bot 检查事件归属和回复地址的有效期，通过 NoneBot API 钩子将文本交给适配器，再由 HTTP 驱动投递至当前会话。平台错误回执会传播给调用方。
+Stream 帧超时 3s、卡片回调超时 2s，所以**先 ACK、再去重、最后分发**：ACK 成功后把幂等键写入 `DedupeRing`，已存在则丢弃；随后 `Adapter._dispatch` 解析事件并提交到 NoneBot 任务组。报文非法（JSON 损坏、`specVersion` 不支持、headers 非对象）直接丢弃且不 ACK；数据解析失败仍已 ACK，只记录日志。
 
-卡片回复同样经过 NoneBot API 钩子。适配器按机器人缓存应用令牌，调用 AI 卡片创建投递接口，将每条 A2UI 消息分别编码成 JSON 字符串。群聊使用会话 ID，机器人私聊使用回调中的 staffId。按钮和表单经 Stream 回到插件，插件可用 `out_track_id` 关联发送回执与点击。
+## 去重键
+
+| 帧 | 幂等键 |
+| --- | --- |
+| `EVENT` | `EVENT:{headers.eventId}`，缺失时回退 `{topic}:{messageId}` |
+| 机器人消息 | `{topic}:{data.msgId}`，缺失时回退 `messageId` |
+| 卡片回调 | `{topic}:{headers.messageId}:{outTrackId}` |
+
+不同 Bot 各自维护一个去重窗口，互不影响。
+
+## 订阅
+
+`Adapter` 固定订阅 `CALLBACK` 的 `/v1.0/im/bot/messages/get` 与 `/v1.0/card/instances/callback`，`EVENT` 的 topic 取配置项 `dingtalk_event_subscriptions`（默认 `["*"]`，支持 Glob，匹配 `headers.topic` 与 `headers.eventType`）。
+
+## 事件与回复
+
+开放平台事件只按 `headers.eventType` 路由（不读事件体里的冗余字段），命中 `events.SUBSCRIPTION_EVENTS` 时构造类型化事件，否则回退泛型 `SubscriptionEvent`。
+
+消息回复由 `Bot.send` 检查事件归属（`event.self_id`）、会话地址与有效期后，通过 NoneBot API 钩子交给 `internal/endpoints/message.py` 投递到 `sessionWebhook`。模板卡片走 `internal/endpoints/card.py`：创建投放使用群会话 ID 或私聊 staffId 拼出 `openSpaceId`，按钮与表单经 Stream 回到插件，卡片更新一律在回调外异步调用更新接口。

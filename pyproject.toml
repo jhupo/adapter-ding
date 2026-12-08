@@ -8,7 +8,7 @@ module-name = "nonebot.adapters.dingtalk"
 
 [project]
 name = "nonebot-adapter-dingtalk"
-version = "0.3.2"
+version = "0.4.0"
 description = "Native asynchronous DingTalk Stream adapter for NoneBot2"
 readme = "README.md"
 license = "MIT"
@@ -22,6 +22,7 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Typing :: Typed",
 ]
 

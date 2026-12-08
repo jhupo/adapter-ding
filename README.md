@@ -20,11 +20,19 @@ nonebot.get_driver().register_adapter(Adapter)
 nonebot.run()
 ```
 
+可选配置项：
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `dingtalk_event_subscriptions` | `["*"]` | `EVENT` 帧的订阅 topic，支持 Glob，匹配 `headers.topic` 与 `headers.eventType` |
+| `dingtalk_max_download_bytes` | `52428800` | `bot.download_file()` 未显式传 `max_bytes` 时的下载上限 |
+| `dingtalk_request_timeout` | `30.0` | 开放平台 HTTP 请求超时（秒） |
+
 ## 处理和回复
 
 ```python
 from nonebot import on_command
-from nonebot.adapters.dingtalk.event import MessageEvent
+from nonebot.adapters.dingtalk import MessageEvent
 
 ping = on_command("ping")
 
@@ -34,86 +42,104 @@ async def reply(event: MessageEvent) -> None:
     await ping.finish("pong")
 ```
 
-`event.sender` 暴露调用人 ID、显示名及回调提供的身份。群名取自 `event.conversation.name`。使用 `(bot.self_id, event.get_session_id())` 可以按机器人和用户会话聚合消息。需要按群聚合时使用 `(bot.self_id, event.conversation.id)`。
+`event.sender` 暴露调用人 ID、staffId、unionId、显示名与内外身份。群名取自 `event.conversation.name`。使用 `(bot.self_id, event.get_session_id())` 可以按机器人和用户会话聚合消息；需要按群聚合时使用 `(bot.self_id, event.conversation.id)`。
 
-文本、图片、文件、音频、视频分别表示为 `Text`、`Image`、`File`、`Audio`、`Video` 消息段，均可从 `nonebot.adapters.dingtalk.message` 导入。附件段的 `download_code` 和 `data` 携带平台给出的引用和元数据。群聊和私聊支持文本回复。
+消息段包括 `Text`、`Markdown`、`At`、`Card`、`Link`、`ActionCard`、`FeedCard`、`Empty`、`Image`、`File`、`Audio`、`Video`、`Unknown`，均可从 `nonebot.adapters.dingtalk.message` 导入。附件段的 `download_code`、`name`、`size` 携带平台给出的引用与元数据。
+
+会话回复（`bot.send`）支持文本、Markdown、@人、链接、actionCard、feedCard 与 empty；图片、文件等需要先上传再主动发送，适配器在回复里遇到出站媒体段时会自动走主动发送。`bot.send(event, message, at_sender=True)` 会追加 @发送者。`sessionWebhook` 缺失或过期时抛错，不回退主动发送。
 
 ## 订阅开放平台事件
 
 1. 在钉钉开发者后台打开目标应用，在「开发配置 → 事件订阅」选择「Stream 模式推送」。
 2. 启动已配置该应用凭据的适配器，在后台点击「已完成接入，验证连接通道」并保存。
-3. 在事件订阅列表中勾选业务需要的机器人事件，按该事件的要求开通权限。Stream 握手中的 `EVENT / *` 接收平台为此应用推送的已订阅事件。配置步骤见[钉钉事件推送文档](https://open.dingtalk.com/document/development/configure-stream-push)。
+3. 在事件订阅列表中勾选业务需要的机器人事件，并按该事件的要求开通权限。配置步骤见[钉钉事件推送文档](https://open.dingtalk.com/document/development/configure-stream-push)。
 
-插件使用 `on_type(SubscriptionEvent)` 接收通知，按后台事件标识 `event.event_type` 选择业务处理逻辑。`event.data` 保留该事件的业务字段，`event.event_id` 可用于业务幂等。
+事件按 `headers.eventType` 路由到 `nonebot.adapters.dingtalk.events` 中的类型化事件类，未注册的事件回退为泛型 `SubscriptionEvent`。`event.data` 保留原始业务字段，`event.event_id` 可用于业务幂等。
 
 ```python
 from nonebot import on_type
 from nonebot.log import logger
-from nonebot.adapters.dingtalk.event import SubscriptionEvent
+from nonebot.adapters.dingtalk.events import ChatAddMemberEvent
 
 
-@on_type(SubscriptionEvent).handle()
-async def subscribed(event: SubscriptionEvent) -> None:
-    logger.info("收到钉钉事件 {}，事件 ID {}", event.event_type, event.event_id)
+@on_type(ChatAddMemberEvent).handle()
+async def member_added(event: ChatAddMemberEvent) -> None:
+    logger.info("群 {} 新增成员 {}", event.open_conversation_id, event.user_ids)
 ```
 
-## 定义和发送 A2UI 卡片
+事件清单与字段见 [事件订阅](docs/05-events.md)。
 
-在钉钉开放平台为应用开通 `AICard.Instance.Write` 权限，群聊中还需将机器人加入群。启动示例机器人后，私聊发送以下命令，或在群里 @机器人后发送。
+## 发送模板卡片
 
-| 命令 | JSON 定义 | 可以修改的内容 |
-| --- | --- | --- |
-| `/card notice` | [维护通知](examples/stream_bot/cards/notice.json) | 在数据模型中修改标题和正文 |
-| `/card confirm` | [发布确认](examples/stream_bot/cards/confirm.json) | 修改发布说明，按钮点击触发 `confirm_release` |
-| `/card incident` | [问题登记](examples/stream_bot/cards/incident.json) | 两个输入框绑定到 `/form`，提交时校验标题并触发 `submit_incident` |
-
-每份 JSON 是一个有序数组。`createSurface` 声明画布，`updateDataModel` 写入业务数据，`updateComponents` 从 `id="root"` 定义布局。三条消息共用一个 `surfaceId`。组件通过 `{"path": "/title"}` 读取字段，按钮通过 `action.event.name` 指定回调动作。
-
-插件把解析后的数组交给 `Card`，然后调用当前 matcher 的 `send` 或 `finish`。例如在 [示例插件](examples/stream_bot/plugins/assistant.py) 中发送维护通知：
+适配器只实现新版卡片平台的模板卡片：创建并投放、卡片实例更新。
 
 ```python
-from nonebot.adapters.dingtalk.message import Card
+from uuid import uuid4
 
-# messages 是 notice.json 经 json.loads() 读取的数组。
+from nonebot.adapters.dingtalk import MessageSegment
+
 await matcher.send(
-    Card(
-        messages,
-        summary="维护通知",
-        annotations=[
-            {"surfaceId": "notice", "componentId": "title", "type": "artifact"}
-        ],
+    MessageSegment.card(
+        "卡片模板 ID",
+        uuid4().hex,
+        card_data={"title": "维护通知", "detail": "周三 20:00 更新"},
     )
 )
 ```
 
-`summary` 是降级展示文案，`annotations` 标记卡片完成后在会话中展示的内容组件。每次调用发送一张完整卡片。适配器使用当前机器人的凭据和事件目标投递，群聊取会话 ID，私聊需要回调里的 `senderStaffId`。投递成功后可从 `matcher.send()` 返回的回执读取 `receipt["result"]["outTrackId"]`。协议细节见钉钉的[JSON 构建卡片](https://open.dingtalk.com/document/development/json-build-card)和[机器人发送卡片](https://open.dingtalk.com/document/development/robot-send-aicard)。
+- 卡片模板在钉钉卡片平台创建，`card_data` 是模板变量字典。
+- 群聊使用 `dtv1.card//IM_GROUP.{openConversationId}`，私聊使用 `dtv1.card//IM_ROBOT.{staffId}`，适配器按事件会话自动选择。
+- 回调固定走 Stream：创建请求固定带 `callbackType: "STREAM"`，不需要注册公网回调地址，适配器不提供 HTTP 回调模式。
+- 投递失败项会抛出 `CardDeliveryError`，`error.failures` 是失败明细。
 
 ### 接收按钮和表单
 
-适配器创建卡片时设置 `callbackType="STREAM"`。插件用 `on_type(CardCallbackEvent)` 接收点击，通过 `event.out_track_id` 定位卡片，`event.sender.id` 取得操作者。钉钉文档中的按钮 ID 和附加参数分别保存在 `event.action_ids` 和 `event.params`。A2UI 按钮的命名动作位于 `content.a2uiEvent.action`。插件从 `event.action_name` 读取动作名，从 `event.context` 读取按钮提交的业务数据。完整内容见 `event.content`。[官方卡片回调文档](https://open.dingtalk.com/document/development/event-callback-card)
+按钮点击与表单提交经 Stream 回到 `CardCallbackEvent`：`event.out_track_id` 定位卡片，`event.sender.id` 是操作者，`event.action_ids` 与 `event.params` 是回调里 `cardPrivateData` 的动作 ID 与附加参数，`event.content` 是完整回调内容。
+
+卡片回调只回空 ACK `{}`，不回传内联卡片内容（回调超时仅 2s）。ACK 在分发前就已发出，所以在处理器里直接调用更新接口不会拖慢 ACK：
+
+```python
+await bot.update_template_card(event.out_track_id, {"title": "已处理"})
+```
+
+详见 [模板卡片](docs/04-template-cards.md)。
 
 ## 机器人能力范围
 
 | 能力 | 当前实现 |
 | --- | --- |
-| 接收对话 | 接收机器人私聊及群聊 @ 消息，解析文本、富文本与附件引用。钉钉的群聊 @ 场景不推送语音、文件、视频。[接收消息](https://open.dingtalk.com/document/development/receive-message) |
-| 会话回复 | 在消息 matcher 中发送文本、创建并投递 A2UI 卡片。 |
-| 事件 | 机器人消息和卡片操作分别派发到对应的事件类。开放平台推送的订阅事件统一派发为 `SubscriptionEvent`，具体字段由钉钉对应事件定义。 |
-| 主动发送 | 支持群聊、一次 1–20 个 staffId 的单聊模板投递。可使用 Markdown、图片 URL 或已有 mediaId 等官方模板参数。[消息模板](https://open.dingtalk.com/document/development/robot-message-type) |
-| 消息管理 | 已读查询、消息撤回、DING 尚未实现。附件上传、下载由业务方处理。[机器人 API 清单](https://open.dingtalk.com/document/development/robot-overview) |
-| 已投递卡片 | 支持接收点击。使用 `bot.call_api("update_card", out_track_id=..., out_update_id=..., messages=..., flow_status=...)` 更新内容。流文字逐次更新数据模型，状态从 `INPUTTING` 推进至 `FINISH`。重试同一次更新时复用更新 ID 和请求内容。[机器人更新卡片](https://open.dingtalk.com/document/development/robot-update-aicard) |
+| 接收对话 | 机器人私聊与群聊 @ 消息，解析文本、富文本与附件引用，补齐 `createAt`/`senderPlatform`/`robotCode`/`senderUnionId`/`atUsers[].staffId\|unionId`，并识别调用量超量（`errorCode 20001`）。[接收消息](https://open.dingtalk.com/document/development/receive-message) |
+| 会话回复 | 文本、Markdown、@人、link、actionCard、feedCard、empty；出站图片/文件自动改走主动发送 |
+| 事件 | 机器人消息、卡片回调与 20 个类型化订阅事件，未注册事件回退 `SubscriptionEvent` |
+| 主动发送 | 群聊、1–20 个 staffId 的批量单聊；link、actionCard、语音、视频、文件、图片模板。[消息模板](https://open.dingtalk.com/document/development/robot-message-type) |
+| 消息管理 | 群聊/单聊已读查询与撤回、DING 发送与撤回、群内机器人列表、快捷入口 set/query/clear。[机器人 API 清单](https://open.dingtalk.com/document/development/robot-overview) |
+| 媒体 | 上传（文件/图片/语音/视频，token 失效时用 `gettoken` 回退重试一次）、受限流式下载到内存或落盘 |
+| 卡片 | 新版模板卡片：创建投放、实例更新；按钮与表单经 Stream 回传 |
 
-可运行示例位于 `examples/stream_bot`。进入该目录，按 `.env.example` 配置凭据，在已安装适配器的环境中运行 `python main.py`。
+接口签名与限制见 [机器人接口](docs/03-robot-endpoints.md)。可运行示例位于 `examples/stream_bot`：进入该目录，按 `.env.example` 配置凭据，在已安装适配器的环境中运行 `python main.py`。
 
 ### 主动发送
 
 ```python
-receipt = await bot.call_api(
-    "send_message",
-    user_ids=["接收人的 staffId"],
-    msg_key="sampleText",
-    msg_param={"content": "处理完成"},
-)
+receipt = await bot.send_group_message("openConversationId", "sampleText", {"content": "处理完成"})
 ```
 
-群聊使用 `group_id=openConversationId` 替代 `user_ids`。批量单聊应检查回执中的 `invalidStaffIdList` 和 `flowControlledStaffIdList`，逐个判断无效或被限流的接收人，避免重发给已成功的成员。消息标识见 `processQueryKey`。[群聊发送](https://open.dingtalk.com/document/development/the-robot-sends-a-group-message) · [批量单聊](https://open.dingtalk.com/document/development/chatbots-send-one-on-one-chat-messages-in-batches)
+单聊使用 `bot.send_private_message(["staffId"], ...)`。批量单聊应检查回执中的 `invalidStaffIdList` 与 `flowControlledStaffIdList`，逐个判断无效或被限流的接收人，避免重发给已成功的成员。消息标识见 `processQueryKey`。[群聊发送](https://open.dingtalk.com/document/development/the-robot-sends-a-group-message) · [批量单聊](https://open.dingtalk.com/document/development/chatbots-send-one-on-one-chat-messages-in-batches)
+
+## BREAKING CHANGES（0.4.0）
+
+- **卡片只支持新版模板卡片**：删除 AI/A2UI 卡片（`/v1.0/card/ai/instances/*`、`a2uiMessages`、`a2uiAnnotations`、`flowStatus`），删除 `bot.send_card()`、`bot.update_card()`、`call_api("send_card")`、`call_api("update_card")` 与旧的 `Card(messages, summary=..., annotations=..., flow_status=...)` 签名。新签名：`MessageSegment.card(card_template_id, out_track_id, *, card_data, private_data)`，更新用 `bot.update_template_card()`。
+- **不搞 HTTP 推送**：事件订阅与卡片回调都只走 Stream。删除 `bot.register_card_callbacks()`、`call_api("register_card_callbacks")` 与 `POST /v1.0/card/callbacks/register`，`create_template_card()` 与 `Card` 段不再接受 `callback_type`/`callback_route_key`。
+- **`CardCallbackEvent` 字段重写**：`action_name`、`context` 移除，改为 `action_ids`、`params`、`content`；事件类型为 `notice`。
+- **内部实现下沉到 `internal/`**：`models/payload.py` 删除，协议与连接迁到 `internal/protocol.py`、`internal/stream.py`，接口处理器迁到 `internal/endpoints/`。`Adapter` 不再暴露 `request_json()` 与 `_api_*` 方法。
+- **Stream 协议修正**：校验 `specVersion`；CALLBACK ACK 的 data 由 `{"response": null}` 改为 `{}`；未知 topic 回 404（原先 500）；先 ACK 再去重与分发；去重键按帧类型区分；握手带 `localIp` 与事件 Glob 订阅。
+- **订阅事件类型化**：`on_type(SubscriptionEvent)` 仍可用，但已注册事件会派发为 `events.py` 中的具体类。
+- **新增异常**：`ApiRejected`（新网关业务错误码）、`CardDeliveryError`（卡片投放失败项）。
+- **消息段与回复面扩展**：新增 `Link`、`ActionCard`、`FeedCard`、`Empty` 段；`bot.send()` 去掉 `at_all` 参数，保留 `at_sender`。
+
+## 文档
+
+- [Stream 协议与收发流程](docs/02-stream-protocol-and-flows.md)
+- [机器人接口](docs/03-robot-endpoints.md)
+- [模板卡片](docs/04-template-cards.md)
+- [事件订阅](docs/05-events.md)
