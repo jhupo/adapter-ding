@@ -26,10 +26,10 @@
 ```python
 from uuid import uuid4
 
-from nonebot.adapters.dingtalk import MessageSegment
+from nonebot.adapters.dingtalk.message import TemplateCard
 
 await matcher.send(
-    MessageSegment.template_card(
+    TemplateCard(
         "卡片模板 ID",
         uuid4().hex,
         card_data={"title": "维护通知", "detail": "周三 20:00 更新"},

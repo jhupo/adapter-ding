@@ -3,17 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from nonebot.adapters import MessageSegment
 from nonebot.adapters.dingtalk.message import (
     ActionCard,
     At,
+    Attachment,
     Empty,
     FeedCard,
-    File,
-    Image,
     Link,
     Markdown,
     TemplateCard,
@@ -62,14 +60,11 @@ def build_reply_payload(parts: Sequence[MessageSegment]) -> dict[str, Any]:
                 "text": "\n\n".join([*[segment.data["text"] for segment in texts], markdowns[0].data["text"]]),
             },
         }
-        if at_block:
-            payload["at"] = at_block
-        return payload
-
-    content = "".join(segment.data["text"] for segment in texts)
-    if not content:
-        raise ValueError("Cannot send an empty text reply.")
-    payload = {"msgtype": "text", "text": {"content": content}}
+    else:
+        content = "".join(segment.data["text"] for segment in texts)
+        if not content:
+            raise ValueError("Cannot send an empty text reply.")
+        payload = {"msgtype": "text", "text": {"content": content}}
     if at_block:
         payload["at"] = at_block
     return payload
@@ -77,14 +72,7 @@ def build_reply_payload(parts: Sequence[MessageSegment]) -> dict[str, Any]:
 
 def _build_standalone_payload(segment: MessageSegment) -> dict[str, Any]:
     if isinstance(segment, Link):
-        link: dict[str, Any] = {
-            "text": segment.data["text"],
-            "title": segment.data["title"],
-            "messageUrl": segment.data["message_url"],
-        }
-        if segment.data.get("pic_url"):
-            link["picUrl"] = segment.data["pic_url"]
-        return {"msgtype": "link", "link": link}
+        return {"msgtype": "link", "link": segment.to_payload()}
 
     if isinstance(segment, ActionCard):
         return {"msgtype": "actionCard", "actionCard": segment.to_payload()}
@@ -109,36 +97,13 @@ def _resolve_delivery_target(event: MessageEvent) -> tuple[str, str]:
     raise ValueError("Delivery requires a group ID or private staff ID.")
 
 
-def _resolve_media_source(segment: File | Image) -> bytes | Path | str:
-
-    data = segment.data
-    if data.get("content") is not None:
-        return data["content"]
-    if data.get("path") is not None:
-        return Path(data["path"])
-    if data.get("url") is not None:
-        return str(data["url"])
-    return str(data["media_id"])
-
-
-async def send_outbound_media(bot: Bot, event: MessageEvent, segment: File | Image) -> Any:
-    """Deliver an outbound media segment to the originating conversation."""
+async def send_standalone(bot: Bot, event: MessageEvent, segment: Attachment | TemplateCard) -> Any:
+    """Deliver media or a template card outside the session webhook."""
     kind, target = _resolve_delivery_target(event)
-    target_kwargs: dict[str, Any] = {"group_id": target} if kind == "group" else {"user_ids": [target]}
-    source = _resolve_media_source(segment)
-    if isinstance(segment, File):
-        return await bot.send_file(
-            source,
-            filename=segment.data.get("name"),
-            file_type=segment.data.get("file_type"),
-            **target_kwargs,
-        )
-    return await bot.send_image(source, filename=segment.data.get("name"), **target_kwargs)
-
-
-async def send_template_card(bot: Bot, event: MessageEvent, segment: TemplateCard) -> Any:
-    """Create and deliver a template card in the originating conversation."""
-    kind, target = _resolve_delivery_target(event)
+    if isinstance(segment, Attachment):
+        if kind == "group":
+            return await bot.send_group_message(target, segment)
+        return await bot.send_private_message([target], segment)
     if kind == "group":
         open_space_id = _GROUP_CARD_SPACE.format(target)
         delivery_options: dict[str, Any] = {"im_group_open_deliver_model": {"robotCode": bot.self_id}}

@@ -8,6 +8,7 @@ from nonebot.adapters.dingtalk.exception import (
     DingTalkProtocolError,
     LegacyApiRejected,
 )
+from nonebot.adapters.dingtalk.message import File, Text, Video
 
 
 @pytest.mark.anyio
@@ -18,7 +19,7 @@ async def test_send_message_targets_group_or_users(api_factory) -> None:
             json_response(body={"processQueryKey": "qk-users"}),
         ]
     )
-    group_receipt = await bot.send_group_message("conv-1", "sampleText", {"content": "hi"})
+    group_receipt = await bot.send_group_message("conv-1", Text("hi"))
     assert group_receipt["processQueryKey"] == "qk-group"
     assert calls[0].method == "POST"
     assert calls[0].url.path == "/v1.0/robot/groupMessages/send"
@@ -30,10 +31,10 @@ async def test_send_message_targets_group_or_users(api_factory) -> None:
     }
     assert calls[0].headers["x-acs-dingtalk-access-token"] == "token"
 
-    await bot.send_private_message(["u1", "u2"], "sampleText", '{"content":"hi"}')
+    await bot.send_private_message(["u1", "u2"], "hi")
     assert calls[1].url.path == "/v1.0/robot/oToMessages/batchSend"
     assert calls[1].json["userIds"] == ["u1", "u2"]
-    assert calls[1].json["msgParam"] == '{"content":"hi"}'
+    assert calls[1].json["msgParam"] == '{"content": "hi"}'
 
 
 @pytest.mark.anyio
@@ -42,13 +43,13 @@ async def test_send_message_rejects_bad_targets_and_params(api_factory) -> None:
     with pytest.raises(ValueError, match="exactly one"):
         await bot.call_api("send_message", msg_key="sampleText", msg_param={})
     with pytest.raises(ValueError, match="1 to 20"):
-        await bot.send_private_message([], "sampleText", {})
+        await bot.send_private_message([], "hi")
     with pytest.raises(ValueError, match="1 to 20"):
-        await bot.send_private_message([f"u{i}" for i in range(21)], "sampleText", {})
+        await bot.send_private_message([f"u{i}" for i in range(21)], "hi")
     with pytest.raises(ValueError, match="msg_param"):
-        await bot.send_group_message("conv", "sampleText", 42)
+        await bot.call_api("send_message", group_id="conv", msg_key="sampleText", msg_param=42)
     with pytest.raises(ValueError, match="exceeds"):
-        await bot.send_group_message("conv", "sampleText", {"c": "x" * 20000})
+        await bot.send_group_message("conv", "x" * 20000)
     assert calls == []
 
 
@@ -56,10 +57,10 @@ async def test_send_message_rejects_bad_targets_and_params(api_factory) -> None:
 async def test_send_message_receipt_validation(api_factory) -> None:
     _adapter, bot, _calls, _queue = api_factory([json_response(body={})])
     with pytest.raises(DingTalkProtocolError, match="proactive message receipt"):
-        await bot.send_group_message("conv", "sampleText", {"content": "x"})
+        await bot.send_group_message("conv", "x")
 
     _adapter, bot, _calls, _queue = api_factory([json_response(body={"invalidStaffIdList": ["bad"]})])
-    receipt = await bot.send_private_message(["bad"], "sampleText", {"content": "x"})
+    receipt = await bot.send_private_message(["bad"], "x")
     assert receipt["invalidStaffIdList"] == ["bad"]
 
 
@@ -177,7 +178,7 @@ async def test_business_error_codes_are_mapped(api_factory) -> None:
         [json_response(400, body={"code": "send.too.fast", "message": "slow down"})]
     )
     with pytest.raises(ApiRejected) as exc_info:
-        await bot.send_group_message("conv", "sampleText", {"content": "x"})
+        await bot.send_group_message("conv", "x")
     assert exc_info.value.code == "send.too.fast"
 
 
@@ -213,7 +214,7 @@ async def test_token_is_fetched_and_cached(api_factory) -> None:
 async def test_id_sequences_reject_bare_strings_before_requests(api_factory):
     _, bot, calls, _ = api_factory([])
     with pytest.raises(ValueError, match="user_ids"):
-        await bot.send_private_message("123", "key", {})
+        await bot.send_private_message("123", "x")
     with pytest.raises(ValueError, match="process_query_keys"):
         await bot.recall_group_messages("g", "123")
     with pytest.raises(ValueError, match="process_query_keys"):
@@ -221,9 +222,9 @@ async def test_id_sequences_reject_bare_strings_before_requests(api_factory):
     with pytest.raises(ValueError, match="receiver_user_ids"):
         await bot.send_ding("body", "123")
     with pytest.raises(ValueError, match="user_ids"):
-        await bot.send_file(b"x", user_ids="123")
+        await bot.send_private_message("123", File(b"x"))
     with pytest.raises(ValueError, match="group_id"):
-        await bot.send_video(b"x", duration=5, group_id=" ")
+        await bot.send_group_message(" ", Video(b"x", duration=5))
     assert not calls
 
 
@@ -251,10 +252,10 @@ async def test_api_error_details_and_utf8_limit(api_factory):
         ]
     )
     with pytest.raises(NetworkFailure, match=r"denied, robot\.read") as error:
-        await bot.send_group_message("g", "key", "中" * 5000)
+        await bot.call_api("send_message", group_id="g", msg_key="key", msg_param="中" * 5000)
     assert "unrelated" not in str(error.value)
     with pytest.raises(ValueError, match="15000"):
-        await bot.send_group_message("g", "key", "中" * 5001)
+        await bot.call_api("send_message", group_id="g", msg_key="key", msg_param="中" * 5001)
     with pytest.raises(NetworkFailure, match="502"):
-        await bot.send_group_message("g", "key", {})
+        await bot.call_api("send_message", group_id="g", msg_key="key", msg_param={})
     assert len(calls) == 2

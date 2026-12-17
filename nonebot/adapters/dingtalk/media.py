@@ -109,13 +109,10 @@ async def get_file_download_url(
     download_code: str,
 ) -> str:
     """Exchange a download code for a temporary URL."""
-    code = download_code.strip()
-    if not code:
-        raise ValueError("download_code must be a non-empty string.")
     receipt = await request_json(
         adapter,
         "/v1.0/robot/messageFiles/download",
-        {"downloadCode": code, "robotCode": robot_code},
+        {"downloadCode": download_code, "robotCode": robot_code},
         token=token,
     )
     cleaned = require_text(receipt, "downloadUrl", "file download").strip()

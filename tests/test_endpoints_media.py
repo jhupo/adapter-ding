@@ -230,23 +230,39 @@ async def test_path_upload_is_bounded(api_factory, tmp_path, monkeypatch):
 async def test_file_metadata_and_audio_video_delivery(api_factory, tmp_path):
     import json
 
-    from nonebot.adapters.dingtalk.message import MessageSegment
+    from nonebot.adapters.dingtalk.message import Audio, File, Video
 
     path = tmp_path / "source.txt"
     path.write_bytes(b"file")
-    segment = MessageSegment.file(path, name="report.csv")
+    segment = File(path, name="report.csv")
     assert segment.data["file_type"] == "csv"
-    assert MessageSegment.file(b"file", name="a.txt", file_type="raw").data["file_type"] == "raw"
-    assert MessageSegment.file("id").data["file_type"] == "bin"
+    assert File(b"file", name="a.txt", file_type="raw").data["file_type"] == "raw"
+    assert File("id").data["file_type"] == "bin"
     _, bot, calls, _ = api_factory(
         [json_response(body={"errcode": 0, "media_id": "id"}), *[json_response(body={"processQueryKey": "q"})] * 3]
     )
-    await bot.send_file(path, filename="report.csv", group_id="g")
+    await bot.send_group_message("g", segment)
     assert json.loads(calls[1].json["msgParam"])["fileType"] == segment.data["file_type"]
-    await bot.send_audio("audio-id", duration=2, user_ids=("user",))
-    await bot.send_video("video-id", duration=3, cover="cover-id", group_id="g")
+    await bot.send_private_message(("user",), Audio("audio-id", duration=2))
+    await bot.send_group_message("g", Video("video-id", duration=3, cover="cover-id"))
     assert calls[2].json["msgKey"] == "sampleAudio"
     assert calls[2].json["userIds"] == ["user"]
     assert json.loads(calls[2].json["msgParam"]) == {"mediaId": "audio-id", "duration": "2"}
     assert calls[3].json["msgKey"] == "sampleVideo"
     assert json.loads(calls[3].json["msgParam"])["picMediaId"] == "cover-id"
+
+
+@pytest.mark.anyio
+async def test_attachment_limits_before_download(api_factory, tmp_path):
+    from nonebot.adapters.dingtalk.message import File
+
+    adapter, bot, calls, _ = api_factory([])
+    adapter.dingtalk_config.dingtalk_max_download_bytes = 3
+    attachment = File(download_code="dc", size=4)
+    with pytest.raises(ValueError, match="exceeds max_bytes"):
+        await bot.download_file(attachment)
+    with pytest.raises(ValueError, match="exceeds max_bytes"):
+        await bot.download_file_to_path(attachment, tmp_path / "out", max_bytes=3)
+    with pytest.raises(ValueError, match="download_code"):
+        await bot.get_file_download_url(File(b"file"))
+    assert not calls

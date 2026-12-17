@@ -24,7 +24,6 @@ from nonebot.adapters.dingtalk.message import (
     Link,
     Markdown,
     Message,
-    MessageSegment,
     TemplateCard,
     Text,
     Unknown,
@@ -72,32 +71,32 @@ def _group_event(**overrides: object) -> MessageEvent:
 
 
 def test_segment_constructors_and_validation() -> None:
-    assert MessageSegment.text("hi").data == {"text": "hi"}
-    assert MessageSegment.at("u1").data == {"user_id": "u1", "is_all": False}
-    assert MessageSegment.at(is_all=True).data["is_all"] is True
-    assert MessageSegment.empty().type == "empty"
-    assert str(MessageSegment.at("u1")) == "@u1"
-    assert str(MessageSegment.at(is_all=True)) == "@all"
-    assert str(MessageSegment.empty()) == "[empty]"
+    assert Text("hi").data == {"text": "hi"}
+    assert At("u1").data == {"user_id": "u1", "is_all": False}
+    assert At(is_all=True).data["is_all"] is True
+    assert Empty().type == "empty"
+    assert str(At("u1")) == "@u1"
+    assert str(At(is_all=True)) == "@all"
+    assert str(Empty()) == "[empty]"
 
     with pytest.raises(ValueError, match="Markdown requires"):
-        MessageSegment.markdown("", "text")
+        Markdown("", "text")
     with pytest.raises(ValueError, match="non-empty user_id"):
-        MessageSegment.at()
+        At()
     with pytest.raises(ValueError, match="Link requires"):
-        MessageSegment.link("", "t", "https://x")
+        Link("", "t", "https://x")
     with pytest.raises(ValueError, match="requires single jump or buttons"):
-        MessageSegment.action_card("t", "x")
+        ActionCard("t", "x")
     with pytest.raises(ValueError, match="either single_title"):
-        MessageSegment.action_card("t", "x", single_title="go", buttons=[("a", "b")])
+        ActionCard("t", "x", single_title="go", buttons=[("a", "b")])
     with pytest.raises(ValueError, match="title, messageURL and picURL"):
-        MessageSegment.feed_card([{"title": "x"}])
+        FeedCard([{"title": "x"}])
     with pytest.raises(ValueError, match="card_template_id"):
-        MessageSegment.template_card("", "track")
+        TemplateCard("", "track")
 
 
 def test_card_segment_data() -> None:
-    card = MessageSegment.template_card("tpl", "track", card_data={"k": 1})
+    card = TemplateCard("tpl", "track", card_data={"k": 1})
     assert isinstance(card, TemplateCard)
     assert card.data == {
         "card_template_id": "tpl",
@@ -414,7 +413,7 @@ async def test_send_delivers_card_through_template_card_endpoint(api_factory) ->
     )
     await bot.send(
         _group_event(),
-        MessageSegment.template_card("tpl-1", "track-1", card_data={"title": "公告"}),
+        TemplateCard("tpl-1", "track-1", card_data={"title": "公告"}),
     )
     assert calls[0].url.path == "/v1.0/card/instances/createAndDeliver"
     assert calls[0].json["openSpaceId"] == "dtv1.card//IM_GROUP.conv-1"
@@ -423,7 +422,7 @@ async def test_send_delivers_card_through_template_card_endpoint(api_factory) ->
 
     _adapter, bot, calls, _queue = api_factory([])
     with pytest.raises(ValueError, match="separate message"):
-        await bot.send(_group_event(), Message([MessageSegment.template_card("tpl", "t"), Text("x")]))
+        await bot.send(_group_event(), Message([TemplateCard("tpl", "t"), Text("x")]))
 
 
 @pytest.mark.anyio
@@ -434,7 +433,7 @@ async def test_send_delivers_outbound_media_proactively(api_factory) -> None:
             json_response(body={"processQueryKey": "qk"}),
         ]
     )
-    await bot.send(_group_event(), File(content=b"data", name="a.txt", file_type="txt"))
+    await bot.send(_group_event(), File(b"data", name="a.txt", file_type="txt"))
     assert calls[0].url.path == "/media/upload"
     assert calls[1].url.path == "/v1.0/robot/groupMessages/send"
     assert calls[1].json["msgKey"] == "sampleFile"
@@ -493,7 +492,7 @@ async def test_action_card_round_trip_and_proactive_payload(api_factory, options
     restored = type_validate_python(Message, json.loads(serialized))
     _, bot, calls, _ = api_factory([json_response(body={"errcode": 0}), json_response(body={"processQueryKey": "q"})])
     await bot.send(_group_event(), restored)
-    await bot.send_action_card(title="t", text="body", group_id="g", **options)
+    await bot.send_group_message("g", ActionCard("t", "body", **options))
     payload = calls[0].json["actionCard"]
     assert json.loads(calls[1].json["msgParam"]) == payload
     if "buttons" in options:
@@ -517,7 +516,7 @@ async def test_action_card_round_trip_and_proactive_payload(api_factory, options
 async def test_invalid_action_cards_fail_before_delivery(api_factory, options):
     _, bot, calls, _ = api_factory([])
     with pytest.raises(ValueError, match=r"ActionCard|button"):
-        await bot.send_action_card(title="t", text="body", group_id="g", **options)
+        await bot.send_group_message("g", ActionCard("t", "body", **options))
     assert not calls
 
 
@@ -547,3 +546,71 @@ async def test_matcher_template_uses_current_state(api_factory):
         await matcher.send(Message.template("hello {recipient:at}"))
     assert calls[0].json["at"] == {"atUserIds": ["user-1"]}
     assert calls[0].json["text"] == {"content": "hello "}
+
+
+def test_template_uses_segment_constructors():
+    links = [{"title": "read", "messageURL": "https://x", "picURL": "https://p"}]
+    for name, value, expected in [
+        ("at", "user", At("user")),
+        ("text", "hi", Text("hi")),
+        ("file", "id", File("id")),
+        ("image", "id", Image("id")),
+        ("feed_card", links, FeedCard(links)),
+    ]:
+        assert Message.template("{value:" + name + "}").format(value=value) == Message(expected)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("message", "key", "params"),
+    [
+        (Message([Text("a"), Text("b")]), "sampleText", {"content": "ab"}),
+        (Markdown("t", "body"), "sampleMarkdown", {"title": "t", "text": "body"}),
+        (
+            Message(Link("body", "t", "https://x")),
+            "sampleLink",
+            {"title": "t", "text": "body", "messageUrl": "https://x"},
+        ),
+        (Image("https://x"), "sampleImageMsg", {"photoURL": "https://x"}),
+    ],
+)
+async def test_proactive_segments(api_factory, message, key, params):
+    _, bot, calls, _ = api_factory([json_response(body={"processQueryKey": "key"})])
+    await bot.send_group_message("group", message, cool_app_code="app")
+    assert calls[0].json["coolAppCode"] == "app"
+    assert calls[0].json["msgKey"] == key
+    assert json.loads(calls[0].json["msgParam"]) == params
+
+
+@pytest.mark.anyio
+async def test_proactive_errors_precede_upload(api_factory):
+    _, bot, calls, _ = api_factory([])
+    for message in (Message(), At("user"), Image(download_code="dc"), Message([Text("x"), File(b"file")])):
+        with pytest.raises(ValueError, match=r"content|Unsupported|separately"):
+            await bot.send_private_message(["user"], message)
+    with pytest.raises(ValueError, match="either message"):
+        await bot.call_api("send_message", group_id="g", message=File(b"file"), msg_key="other")
+    with pytest.raises(ValueError, match="duration"):
+        Audio(b"clip")
+    with pytest.raises(ValueError, match="media reference"):
+        Video(b"clip", duration=1, cover=" ")
+    assert not calls
+
+
+@pytest.mark.anyio
+async def test_private_video_reply_uploads_cover(api_factory):
+    _, bot, calls, _ = api_factory(
+        [
+            json_response(body={"errcode": 0, "media_id": "video"}),
+            json_response(body={"errcode": 0, "media_id": "cover"}),
+            json_response(body={"processQueryKey": "q"}),
+        ]
+    )
+    await bot.send(_group_event(conversationType="1", sessionWebhook=None), Video(b"clip", duration=4, cover=b"png"))
+    assert calls[2].json["userIds"] == ["staff-1"]
+    assert json.loads(calls[2].json["msgParam"]) == {
+        "videoMediaId": "video",
+        "picMediaId": "cover",
+        "duration": "4",
+        "videoType": "mp4",
+    }

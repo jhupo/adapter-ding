@@ -4,6 +4,17 @@
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-17
+
+### 破坏性变更
+
+- 直接构造消息段，移除 `MessageSegment.*()` 工厂；使用 NoneBot 的模板注册机制保留 `:at`、`:text`、`:file`、`:image` 和 `:feed_card`。
+- 主动发送统一为 `send_group_message(group_id, message)` 和 `send_private_message(user_ids, message)`，移除六个按类型发送的方法。原始 `msg_key`、`msg_param` 改用 `call_api("send_message", ...)`。见[迁移说明](README.md#从-051-升级到-052)。
+
+### 调整
+
+- 统一链接、媒体和群聊/私聊的发送处理；先校验目标，再按需上传。附件下载的大小预检与参数校验集中在端点层。
+
 ## [0.5.1] - 2026-12-17
 
 ### 破坏性变更

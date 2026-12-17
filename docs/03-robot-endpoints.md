@@ -7,13 +7,20 @@
 | Bot 方法 | 处理器 | 路径 | 约束 |
 | --- | --- | --- | --- |
 | `send(event, message, *, at_sender=False)` | `message.send_reply` | `sessionWebhook` | 仅 https + `oapi.dingtalk.com` + 443；地址缺失或过期直接抛错 |
-| `send_group_message(group_id, msg_key, msg_param, *, cool_app_code=None)` | `message.send_proactive_message` | `POST /v1.0/robot/groupMessages/send` | `msgParam` ≤ 15000 字节 |
-| `send_private_message(user_ids, msg_key, msg_param)` | `message.send_proactive_message` | `POST /v1.0/robot/oToMessages/batchSend` | 1–20 个 staffId |
-| `send_link(...)` | `message.send_proactive_message` | `sampleLink` | `group_id` 与 `user_ids` 二选一 |
-| `send_action_card(...)` | `message.send_proactive_message` | `sampleActionCard` / `sampleActionCard2` | 整体跳转与独立跳转二选一 |
-| `send_audio(source, *, duration, ...)` | `message.send_proactive_message` | `sampleAudio` | 自动上传语音 |
-| `send_video(source, *, duration, cover=None, ...)` | `message.send_proactive_message` | `sampleVideo` | 可选封面图 |
-| `send_file(source, ...)` / `send_image(source, ...)` | `message.send_proactive_message` | `sampleFile` / `sampleImageMsg` | bytes / Path / 已有 mediaId |
+| `send_group_message(group_id, message, *, cool_app_code=None)` | `message.send_proactive_message` | `POST /v1.0/robot/groupMessages/send` | `msgParam` ≤ 15000 字节 |
+| `send_private_message(user_ids, message)` | `message.send_proactive_message` | `POST /v1.0/robot/oToMessages/batchSend` | 1–20 个 staffId |
+
+`message` 接受字符串、单个消息段或 `Message`。连续纯文本合并发送；其他类型每次只能发送一段。`At`、`Empty`、`FeedCard` 仅用于会话回复；模板卡片使用 `create_template_card()` 或通过 `bot.send()` 回复。
+
+| 消息段 | 主动发送模板 | 说明 |
+| --- | --- | --- |
+| `Text("完成")`、`Markdown("标题", "正文")` | `sampleText`、`sampleMarkdown` | 字符串按纯文本处理 |
+| `Link(text, title, message_url, pic_url=...)` | `sampleLink` | 与会话回复复用链接字段 |
+| `ActionCard(title, text, ...)` | `sampleActionCard`、`sampleActionCard2` | 整体跳转与独立按钮二选一 |
+| `Image(source, name=...)`、`File(source, name=..., file_type=...)` | `sampleImageMsg`、`sampleFile` | 图片还可传 URL |
+| `Audio(source, duration=2)`、`Video(source, duration=3, cover=...)` | `sampleAudio`、`sampleVideo` | 时长为正整数，视频默认 `mp4`，封面可选 |
+
+`source` 支持 `bytes`、本地 `Path` 或已上传的媒体 ID。接收方校验在上传前完成。收到的附件引用不能直接作为出站媒体使用，需先下载。发送自定义消息模板时调用 `bot.call_api("send_message", user_ids=["u"], msg_key="sampleText", msg_param={"content": "hi"})`，不要同时传 `message`。
 
 主动发送回执必须含 `processQueryKey`；单聊允许只有 `invalidStaffIdList` / `flowControlledStaffIdList`（全部被拒），否则抛 `DingTalkProtocolError`。
 

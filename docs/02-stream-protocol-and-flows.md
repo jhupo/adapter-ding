@@ -31,4 +31,4 @@ Stream 帧超时 3s、卡片回调超时 2s，所以**先 ACK、再去重、最�
 
 ## 事件与回复
 
-消息回复由 `Bot.send` 检查事件归属（`event.self_id`）、会话地址与有效期，再由 `internal/reply.py` 把消息段拼成回复体，通过 NoneBot API 钩子交给 `internal/endpoints/message.py` 投递到 `sessionWebhook`。回复里的出站媒体段与模板卡片段同样由 `internal/reply.py` 处理：媒体先上传再主动发送，卡片按群会话 ID 或私聊 staffId 拼出 `openSpaceId` 走 `internal/endpoints/card.py` 创建投放。按钮与表单经 Stream 回到插件，卡片回调只回空 ACK，更新用 `bot.update_template_card()`。
+消息回复由 `Bot.send` 检查事件归属（`event.self_id`）、会话地址与有效期，再由 `internal/reply.py` 把消息段拼成回复体，通过 NoneBot API 钩子交给 `internal/endpoints/message.py` 投递到 `sessionWebhook`。回复里的出站媒体段与模板卡片段同样由 `internal/reply.py` 处理：媒体复用群聊和私聊主动发送入口，在 `send_message` 端点校验目标后按需上传，卡片按群会话 ID 或私聊 staffId 拼出 `openSpaceId` 走 `internal/endpoints/card.py` 创建投放。按钮与表单经 Stream 回到插件，卡片回调只回空 ACK，更新用 `bot.update_template_card()`。

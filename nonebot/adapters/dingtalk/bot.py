@@ -15,39 +15,21 @@ from nonebot.adapters import MessageSegment as BaseMessageSegment
 
 from .config import BotConfig
 from .event import MessageEvent
-from .internal.endpoints._base import validate_proactive_target
 from .internal.endpoints.auth import fetch_access_token
-from .internal.endpoints.media import resolve_max_bytes
-from .internal.reply import build_reply_payload, send_outbound_media, send_template_card
+from .internal.reply import build_reply_payload, send_standalone
 from .media import DEFAULT_CHUNK_SIZE, MediaType, read_upload_file
 from .message import (
-    ActionCard,
     At,
     Attachment,
-    File,
-    Image,
     Message,
     MessageSegment,
     TemplateCard,
-    resolve_file_metadata,
 )
 
 if TYPE_CHECKING:
     from .adapter import Adapter
 
 _TOKEN_SAFETY_MARGIN = 60.0
-
-
-def _extract_download_code(target: str | Attachment, *, max_bytes: int = 0) -> str:
-    if isinstance(target, Attachment):
-        if max_bytes > 0 and target.size and target.size > max_bytes:
-            raise ValueError(f"DingTalk file size ({target.size} bytes) exceeds max_bytes ({max_bytes}).")
-        code = target.download_code
-    else:
-        code = target
-    if not code:
-        raise ValueError("Attachment has no download_code.")
-    return code
 
 
 class Bot(BaseBot):
@@ -73,129 +55,16 @@ class Bot(BaseBot):
             return self._token
 
     async def send_group_message(
-        self,
-        group_id: str,
-        msg_key: str,
-        msg_param: dict[str, Any] | str,
-        *,
-        cool_app_code: str | None = None,
+        self, group_id: str, message: str | Message | MessageSegment, *, cool_app_code: str | None = None
     ) -> dict[str, Any]:
-        """Send a message to a group."""
-        return await self.call_api(
-            "send_message",
-            group_id=group_id,
-            msg_key=msg_key,
-            msg_param=msg_param,
-            cool_app_code=cool_app_code,
-        )
+        """Send one proactive message to a group."""
+        return await self.call_api("send_message", group_id=group_id, message=message, cool_app_code=cool_app_code)
 
     async def send_private_message(
-        self,
-        user_ids: Sequence[str],
-        msg_key: str,
-        msg_param: dict[str, Any] | str,
+        self, user_ids: Sequence[str], message: str | Message | MessageSegment
     ) -> dict[str, Any]:
-        """Send a private message to 1–20 staff IDs."""
-        return await self.call_api(
-            "send_message",
-            user_ids=user_ids,
-            msg_key=msg_key,
-            msg_param=msg_param,
-        )
-
-    async def _send_proactive_message(
-        self,
-        msg_key: str,
-        msg_param: dict[str, Any],
-        *,
-        group_id: str | None,
-        user_ids: Sequence[str] | None,
-    ) -> dict[str, Any]:
-        return await self.call_api(
-            "send_message", group_id=group_id, user_ids=user_ids, msg_key=msg_key, msg_param=msg_param
-        )
-
-    async def send_link(
-        self,
-        *,
-        text: str,
-        title: str,
-        message_url: str,
-        pic_url: str | None = None,
-        group_id: str | None = None,
-        user_ids: Sequence[str] | None = None,
-    ) -> dict[str, Any]:
-        """Send a link."""
-        param: dict[str, Any] = {
-            "text": text,
-            "title": title,
-            "messageUrl": message_url,
-        }
-        if pic_url is not None:
-            param["picUrl"] = pic_url
-        return await self._send_proactive_message("sampleLink", param, group_id=group_id, user_ids=user_ids)
-
-    async def send_action_card(
-        self,
-        *,
-        title: str,
-        text: str,
-        single_title: str | None = None,
-        single_url: str | None = None,
-        buttons: Sequence[tuple[str, str]] | None = None,
-        group_id: str | None = None,
-        user_ids: Sequence[str] | None = None,
-    ) -> dict[str, Any]:
-        """Send an action card with a single link or independent buttons."""
-        card = ActionCard(title, text, single_title=single_title, single_url=single_url, buttons=buttons)
-        return await self._send_proactive_message(
-            "sampleActionCard2" if buttons else "sampleActionCard",
-            card.to_payload(),
-            group_id=group_id,
-            user_ids=user_ids,
-        )
-
-    async def send_audio(
-        self,
-        source: bytes | Path | str,
-        *,
-        duration: int,
-        group_id: str | None = None,
-        user_ids: Sequence[str] | None = None,
-        filename: str | None = None,
-    ) -> dict[str, Any]:
-        """Send an audio clip."""
-        validate_proactive_target(group_id, user_ids)
-        media_id = await self._resolve_media_id(source, filename or "audio.mp3", "voice")
-        return await self._send_proactive_message(
-            "sampleAudio",
-            {"mediaId": media_id, "duration": str(duration)},
-            group_id=group_id,
-            user_ids=user_ids,
-        )
-
-    async def send_video(
-        self,
-        source: bytes | Path | str,
-        *,
-        duration: int,
-        cover: bytes | Path | str | None = None,
-        video_type: str = "mp4",
-        group_id: str | None = None,
-        user_ids: Sequence[str] | None = None,
-        filename: str | None = None,
-    ) -> dict[str, Any]:
-        """Send a video with an optional cover."""
-        validate_proactive_target(group_id, user_ids)
-        video_media_id = await self._resolve_media_id(source, filename or f"video.{video_type}", "video")
-        param: dict[str, Any] = {
-            "videoMediaId": video_media_id,
-            "videoType": video_type,
-            "duration": str(duration),
-        }
-        if cover is not None:
-            param["picMediaId"] = await self._resolve_media_id(cover, "cover.png", "image")
-        return await self._send_proactive_message("sampleVideo", param, group_id=group_id, user_ids=user_ids)
+        """Send one proactive message to 1-20 staff IDs."""
+        return await self.call_api("send_message", user_ids=user_ids, message=message)
 
     async def query_group_message_read_status(
         self,
@@ -234,8 +103,6 @@ class Bot(BaseBot):
             "recall_private_messages",
             process_query_keys=process_query_keys,
         )
-
-    # --------------------------------------------------------------------- DING
 
     async def send_ding(
         self,
@@ -327,61 +194,9 @@ class Bot(BaseBot):
             content_type=content_type,
         )
 
-    async def _resolve_media_id(self, source: bytes | Path | str, filename: str, media_type: MediaType) -> str:
-        """Return an existing reference or upload the media first."""
-        if isinstance(source, str):
-            return source
-        return await self.upload_media(source, filename, media_type=media_type)
-
-    async def send_file(
-        self,
-        source: bytes | Path | str,
-        *,
-        group_id: str | None = None,
-        user_ids: Sequence[str] | None = None,
-        filename: str | None = None,
-        file_type: str | None = None,
-    ) -> dict[str, Any]:
-        """Send a file from bytes, a path or a media ID."""
-        validate_proactive_target(group_id, user_ids)
-        resolved_name, resolved_type = resolve_file_metadata(source, filename, file_type)
-        media_id = await self._resolve_media_id(source, resolved_name, "file")
-        return await self._send_proactive_message(
-            "sampleFile",
-            {
-                "mediaId": media_id,
-                "fileName": resolved_name,
-                "fileType": resolved_type,
-            },
-            group_id=group_id,
-            user_ids=user_ids,
-        )
-
-    async def send_image(
-        self,
-        source: bytes | Path | str,
-        *,
-        group_id: str | None = None,
-        user_ids: Sequence[str] | None = None,
-        filename: str | None = None,
-    ) -> dict[str, Any]:
-        """Send an image from bytes, a path, a URL or a media ID."""
-        validate_proactive_target(group_id, user_ids)
-        if isinstance(source, Path):
-            resolved_name = filename or source.name
-        else:
-            resolved_name = filename or "image.png"
-        photo_url = await self._resolve_media_id(source, resolved_name, "image")
-        return await self._send_proactive_message(
-            "sampleImageMsg",
-            {"photoURL": photo_url},
-            group_id=group_id,
-            user_ids=user_ids,
-        )
-
     async def get_file_download_url(self, target: str | Attachment) -> str:
         """Exchange an attachment or download code for a temporary URL."""
-        return await self.call_api("get_file_download_url", download_code=_extract_download_code(target))
+        return await self.call_api("get_file_download_url", download_code=target)
 
     async def download_file(
         self,
@@ -391,11 +206,10 @@ class Bot(BaseBot):
         chunk_size: int = DEFAULT_CHUNK_SIZE,
     ) -> bytes:
         """Download an attachment into memory with a size limit."""
-        max_download_bytes = resolve_max_bytes(max_bytes, self.adapter.dingtalk_config.dingtalk_max_download_bytes)
         return await self.call_api(
             "download_file",
-            download_code=_extract_download_code(target, max_bytes=max_download_bytes),
-            max_bytes=max_download_bytes,
+            download_code=target,
+            max_bytes=max_bytes,
             chunk_size=chunk_size,
         )
 
@@ -409,11 +223,10 @@ class Bot(BaseBot):
         filename: str | None = None,
     ) -> int:
         """Stream an attachment to disk with bounded memory."""
-        max_bytes = resolve_max_bytes(max_bytes, 0)
         return await self.call_api(
             "download_file_to_path",
-            download_code=_extract_download_code(target, max_bytes=max_bytes),
-            dest=Path(dest),
+            download_code=target,
+            dest=dest,
             max_bytes=max_bytes,
             chunk_size=chunk_size,
             filename=filename,
@@ -443,14 +256,10 @@ class Bot(BaseBot):
         if at_sender and event.sender.staff_id:
             parts.append(At(user_id=event.sender.staff_id))
         for segment in parts:
-            if isinstance(segment, TemplateCard):
+            if isinstance(segment, TemplateCard) or (isinstance(segment, Attachment) and segment.is_outbound):
                 if len(parts) != 1:
-                    raise ValueError("Send each card as a separate message.")
-                return await send_template_card(self, event, segment)
-            if isinstance(segment, (File, Image)) and segment.is_outbound:
-                if len(parts) != 1:
-                    raise ValueError("Send each file or image as a separate message.")
-                return await send_outbound_media(self, event, segment)
+                    raise ValueError("Send each card or attachment as a separate message.")
+                return await send_standalone(self, event, segment)
 
         if not event.session_webhook:
             raise ValueError("This event has no session webhook for a reply.")

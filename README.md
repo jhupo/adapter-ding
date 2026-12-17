@@ -46,7 +46,7 @@ async def reply(event: MessageEvent) -> None:
 
 消息段包括 `Text`、`Markdown`、`At`、`TemplateCard`、`Link`、`ActionCard`、`FeedCard`、`Empty`、`Image`、`File`、`Audio`、`Video`、`Unknown`，均可从 `nonebot.adapters.dingtalk.message` 导入。附件段的 `download_code`、`name`、`size` 携带平台给出的引用与元数据。
 
-会话回复（`bot.send`）支持文本、Markdown、@人、链接、actionCard、feedCard 与 empty；图片、文件等需要先上传再主动发送，适配器在回复里遇到出站媒体段时会自动走主动发送。`bot.send(event, message, at_sender=True)` 会追加 @发送者。`sessionWebhook` 缺失或过期时抛错，不回退主动发送。
+会话回复（`bot.send`）支持文本、Markdown、@人、链接、actionCard、feedCard 与 empty；图片、文件、音频和视频单独回复时自动走主动发送，本地媒体先上传，已有媒体 ID 直接使用。`bot.send(event, message, at_sender=True)` 会追加 @发送者。`sessionWebhook` 缺失或过期时抛错，不回退主动发送。
 
 ## 可选：订阅消息已读与撤回
 
@@ -65,10 +65,10 @@ nonebot.load_plugin("nonebot.adapters.dingtalk.builtins.dingtalk_events")
 ```python
 from uuid import uuid4
 
-from nonebot.adapters.dingtalk import MessageSegment
+from nonebot.adapters.dingtalk.message import TemplateCard
 
 await matcher.send(
-    MessageSegment.template_card(
+    TemplateCard(
         "卡片模板 ID",
         uuid4().hex,
         card_data={"title": "维护通知", "detail": "周三 20:00 更新"},
@@ -98,9 +98,9 @@ await bot.update_template_card(event.out_track_id, {"title": "已处理"})
 | 能力 | 当前实现 |
 | --- | --- |
 | 接收对话 | 机器人私聊与群聊 @ 消息，解析文本、富文本与附件引用，补齐 `createAt`/`senderPlatform`/`robotCode`/`senderUnionId`/`atUsers[].staffId\|unionId`，并识别调用量超量（`errorCode 20001`）。[接收消息](https://open.dingtalk.com/document/development/receive-message) |
-| 会话回复 | 文本、Markdown、@人、link、actionCard、feedCard、empty；出站图片/文件自动改走主动发送 |
+| 会话回复 | 文本、Markdown、@人、link、actionCard、feedCard、empty；出站媒体自动改走主动发送 |
 | 事件 | 机器人消息与卡片回调；可选插件提供已读和撤回通知 |
-| 主动发送 | 群聊、1–20 个 staffId 的批量单聊；link、actionCard、语音、视频、文件、图片模板。[消息模板](https://open.dingtalk.com/document/development/robot-message-type) |
+| 主动发送 | 群聊、1–20 个 staffId 的批量单聊；文本、Markdown、link、actionCard、语音、视频、文件、图片模板。[消息模板](https://open.dingtalk.com/document/development/robot-message-type) |
 | 消息管理 | 群聊/单聊已读查询与撤回、DING 发送与撤回。[机器人 API 清单](https://open.dingtalk.com/document/development/robot-overview) |
 | 媒体 | 上传（文件/图片/语音/视频，token 失效时用 `gettoken` 回退重试一次）、受限流式下载到内存或落盘 |
 | 卡片 | 新版模板卡片：创建投放、实例更新；按钮与表单经 Stream 回传 |
@@ -110,10 +110,23 @@ await bot.update_template_card(event.out_track_id, {"title": "已处理"})
 ### 主动发送
 
 ```python
-receipt = await bot.send_group_message("openConversationId", "sampleText", {"content": "处理完成"})
+from pathlib import Path
+
+from nonebot.adapters.dingtalk.message import File, Image, Text
+
+receipt = await bot.send_group_message("openConversationId", Text("处理完成"))
+await bot.send_group_message("openConversationId", File(Path("report.csv")))
+await bot.send_private_message(["staffId"], Image("https://example.com/status.png"))
 ```
 
 单聊使用 `bot.send_private_message(["staffId"], ...)`。批量单聊应检查回执中的 `invalidStaffIdList` 与 `flowControlledStaffIdList`，逐个判断无效或被限流的接收人，避免重发给已成功的成员。消息标识见 `processQueryKey`。[群聊发送](https://open.dingtalk.com/document/development/the-robot-sends-a-group-message) · [批量单聊](https://open.dingtalk.com/document/development/chatbots-send-one-on-one-chat-messages-in-batches)
+
+## 从 0.5.1 升级到 0.5.2
+
+- 从 `nonebot.adapters.dingtalk.message` 直接导入并构造消息段，如 `At("staffId")`、`TemplateCard(...)`。删除 `MessageSegment.*()` 工厂，`Message.template("{uid:at}")` 等单值模板仍然可用。
+- 原来的 `send_link`、`send_action_card`、`send_image`、`send_file`、`send_audio`、`send_video` 改为向群聊或私聊方法传入对应消息段。`filename` 改为段的 `name`。本地文件请使用 `Path`，字符串表示已有媒体 ID 或图片 URL。
+- 群聊、私聊方法不再接收 `msg_key, msg_param`。自定义模板可用 `bot.call_api("send_message", group_id="g", msg_key="...", msg_param={...})`。`send_message` 钩子处理新入口时读取 `message`，此时尚未上传附件。
+- 如持久化了旧出站附件段，需将 `content`、`path`、`media_id` 或 `url` 转为 `source`，其中本地路径应恢复为 `Path`。入站附件仍使用 `download_code`。详见[机器人接口](docs/03-robot-endpoints.md)。
 
 ## 从 0.4.x 升级到 0.5.0
 

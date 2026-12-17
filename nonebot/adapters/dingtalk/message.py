@@ -3,19 +3,18 @@
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 import re
-from typing import Any, ClassVar, Literal
+from typing import Any, ClassVar, Literal, Self
 
 from nonebot.adapters import Message as BaseMessage
 from nonebot.adapters import MessageSegment as BaseMessageSegment
+from nonebot.adapters import MessageTemplate
 
 from .models.robot import RobotMessageCallback
 
 _BOT_MENTION_PREFIX = re.compile(r"^\s*@机器人\s*")
 
 
-def resolve_file_metadata(source: bytes | Path | str, filename: str | None, file_type: str | None) -> tuple[str, str]:
-    name = filename or (source.name if isinstance(source, Path) else "file.bin")
-    return name, file_type or Path(name).suffix.lstrip(".") or "bin"
+MediaSource = bytes | Path | str
 
 
 class MessageSegment(BaseMessageSegment["Message"]):
@@ -41,9 +40,7 @@ class MessageSegment(BaseMessageSegment["Message"]):
         return isinstance(self, Text)
 
     def __str__(self) -> str:
-        if self.is_text():
-            return self.data["text"]
-        if isinstance(self, Markdown):
+        if isinstance(self, (Text, Markdown)):
             return self.data["text"]
         if isinstance(self, At):
             if self.data.get("is_all"):
@@ -51,98 +48,6 @@ class MessageSegment(BaseMessageSegment["Message"]):
             user_id = self.data.get("user_id")
             return f"@{user_id}" if user_id else "@"
         return f"[{self.type}]"
-
-    @staticmethod
-    def text(text: str) -> "Text":
-        return Text(text)
-
-    @staticmethod
-    def markdown(title: str, text: str) -> "Markdown":
-        return Markdown(title=title, text=text)
-
-    @staticmethod
-    def at(user_id: str | None = None, *, is_all: bool = False) -> "At":
-        return At(user_id=user_id, is_all=is_all)
-
-    @staticmethod
-    def template_card(
-        card_template_id: str,
-        out_track_id: str,
-        *,
-        card_data: dict[str, Any] | None = None,
-        private_data: dict[str, dict[str, Any]] | None = None,
-    ) -> "TemplateCard":
-        return TemplateCard(
-            card_template_id,
-            out_track_id,
-            card_data=card_data,
-            private_data=private_data,
-        )
-
-    @staticmethod
-    def link(
-        text: str,
-        title: str,
-        message_url: str,
-        *,
-        pic_url: str | None = None,
-    ) -> "Link":
-        return Link(text=text, title=title, message_url=message_url, pic_url=pic_url)
-
-    @staticmethod
-    def action_card(
-        title: str,
-        text: str,
-        *,
-        single_title: str | None = None,
-        single_url: str | None = None,
-        buttons: Sequence[tuple[str, str]] | None = None,
-        btn_orientation: Literal["0", "1"] = "0",
-    ) -> "ActionCard":
-        return ActionCard(
-            title=title,
-            text=text,
-            single_title=single_title,
-            single_url=single_url,
-            buttons=buttons,
-            btn_orientation=btn_orientation,
-        )
-
-    @staticmethod
-    def feed_card(links: Sequence[dict[str, str]]) -> "FeedCard":
-        return FeedCard(links=links)
-
-    @staticmethod
-    def empty() -> "Empty":
-        return Empty()
-
-    @staticmethod
-    def file(
-        source: bytes | Path | str,
-        *,
-        name: str | None = None,
-        file_type: str | None = None,
-    ) -> "File":
-        filename, file_type = resolve_file_metadata(source, name, file_type)
-        if isinstance(source, Path):
-            return File(path=str(source), name=filename, file_type=file_type)
-        if isinstance(source, bytes):
-            return File(content=source, name=filename, file_type=file_type)
-        return File(media_id=source, name=filename, file_type=file_type)
-
-    @staticmethod
-    def image(
-        source: bytes | Path | str,
-        *,
-        name: str | None = None,
-    ) -> "Image":
-        if isinstance(source, Path):
-            return Image(path=str(source), name=name or source.name)
-        if isinstance(source, bytes):
-            return Image(content=source, name=name or "image.png")
-        if source.startswith(("https://", "http://")):
-            return Image(url=source)
-        return Image(media_id=source)
 
 
 class Text(MessageSegment):
@@ -153,7 +58,7 @@ class Text(MessageSegment):
 
 
 class Markdown(MessageSegment):
-    """A Markdown reply."""
+    """A Markdown message."""
 
     kind = "markdown"
 
@@ -218,6 +123,12 @@ class Link(MessageSegment):
         if not text or not title or not message_url:
             raise ValueError("Link requires non-empty text, title and message_url.")
         super().__init__(text=text, title=title, message_url=message_url, pic_url=pic_url)
+
+    def to_payload(self) -> dict[str, str]:
+        payload = {"text": self.data["text"], "title": self.data["title"], "messageUrl": self.data["message_url"]}
+        if self.data["pic_url"]:
+            payload["picUrl"] = self.data["pic_url"]
+        return payload
 
 
 class ActionCard(MessageSegment):
@@ -293,7 +204,26 @@ class Empty(MessageSegment):
     kind = "empty"
 
 
+def _validate_source(source: MediaSource) -> None:
+    if not isinstance(source, (bytes, Path, str)) or (isinstance(source, str) and not source.strip()):
+        raise ValueError("Expected bytes, a Path or a non-empty media reference.")
+
+
 class Attachment(MessageSegment):
+    def __init__(self, source: MediaSource | None = None, *, name: str | None = None, **data: Any) -> None:
+        if source is not None:
+            _validate_source(source)
+            if isinstance(self, (Audio, Video)) and (type(data.get("duration")) is not int or data["duration"] <= 0):
+                raise ValueError("Outbound audio and video require a positive duration.")
+            data["source"] = source
+            if isinstance(source, Path):
+                name = name or source.name
+        super().__init__(name=name, **data)
+
+    @property
+    def is_outbound(self) -> bool:
+        return "source" in self.data
+
     @property
     def download_code(self) -> str | None:
         return self.data.get("download_code")
@@ -311,25 +241,44 @@ class Attachment(MessageSegment):
 class Image(Attachment):
     kind = "image"
 
-    @property
-    def is_outbound(self) -> bool:
-        return any(self.data.get(k) is not None for k in ("content", "path", "media_id", "url"))
-
 
 class File(Attachment):
     kind = "file"
 
-    @property
-    def is_outbound(self) -> bool:
-        return any(self.data.get(k) is not None for k in ("content", "path", "media_id"))
+    def __init__(
+        self, source: MediaSource | None = None, *, name: str | None = None, file_type: str | None = None, **data: Any
+    ) -> None:
+        super().__init__(source, name=name, **data)
+        if source is not None:
+            self.data["name"] = self.name or "file.bin"
+            self.data["file_type"] = file_type or Path(self.data["name"]).suffix.lstrip(".") or "bin"
 
 
 class Audio(Attachment):
     kind = "audio"
 
+    def __init__(
+        self, source: MediaSource | None = None, *, duration: int | None = None, name: str | None = None, **data: Any
+    ) -> None:
+        super().__init__(source, duration=duration, name=name, **data)
+
 
 class Video(Attachment):
     kind = "video"
+
+    def __init__(
+        self,
+        source: MediaSource | None = None,
+        *,
+        duration: int | None = None,
+        name: str | None = None,
+        cover: MediaSource | None = None,
+        video_type: str | None = None,
+        **data: Any,
+    ) -> None:
+        if cover is not None:
+            _validate_source(cover)
+        super().__init__(source, name=name, duration=duration, cover=cover, video_type=video_type, **data)
 
 
 class Unknown(MessageSegment):
@@ -357,6 +306,13 @@ SEGMENT_TYPES = {
 
 
 class Message(BaseMessage[MessageSegment]):
+    @classmethod
+    def template(cls, format_string: str | BaseMessage) -> MessageTemplate[Self]:
+        template = super().template(format_string)
+        for segment in (Text, At, FeedCard, File, Image):
+            template.add_format_spec(segment, segment.kind)
+        return template
+
     @classmethod
     def get_segment_class(cls) -> type[MessageSegment]:
         return MessageSegment

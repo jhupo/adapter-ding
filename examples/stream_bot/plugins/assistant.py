@@ -9,8 +9,9 @@ from nonebot.log import logger
 from nonebot.params import CommandArg
 
 from nonebot import on_command, on_type
-from nonebot.adapters.dingtalk import Bot, Message, MessageEvent, MessageSegment
+from nonebot.adapters.dingtalk import Bot, Message, MessageEvent
 from nonebot.adapters.dingtalk.event import CardCallbackEvent
+from nonebot.adapters.dingtalk.message import TemplateCard
 
 ping = on_command("ping")
 card = on_command("card")
@@ -42,7 +43,7 @@ async def send_card(event: MessageEvent, args: Message = CommandArg()) -> None:
     if template_id is None:
         await card.finish(_("用法：/card notice、/card confirm 或 /card incident"))
     await card.finish(
-        MessageSegment.template_card(
+        TemplateCard(
             template_id,
             uuid4().hex,
             card_data=load_card_data(name),
