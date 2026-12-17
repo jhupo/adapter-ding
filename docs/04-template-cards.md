@@ -7,12 +7,14 @@
 | Bot 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | `create_template_card(card_template_id, out_track_id, open_space_id, *, card_data=None, private_data=None, im_group_open_deliver_model=None, im_robot_open_deliver_model=None, user_id_type=1)` | `POST /v1.0/card/instances/createAndDeliver` | 创建并投放卡片实例 |
-| `update_template_card(out_track_id, card_data, *, out_update_id=None, user_private_data=None, card_update_options=None, user_id_type=None)` | `PUT /v1.0/card/instances` | 更新卡片实例 |
+| `update_template_card(out_track_id, card_data, *, private_data=None, card_update_options=None, user_id_type=None)` | `PUT /v1.0/card/instances` | 更新卡片实例 |
 
 ## 参数约束
 
 - `open_space_id` 必须以 `dtv1.card//` 开头，可用 `;` 分隔多个场域；每个场域形如 `IM_GROUP.{openConversationId}`、`IM_ROBOT.{staffId}` 或 `IM_SINGLE.{staffId}`。
-- `card_data`、`private_data`、`user_private_data`、`card_update_options` 接受 dict（自动序列化为 JSON 字符串）或已序列化字符串，单个不超过 256KiB。
+- `card_data` 是模板变量字典。适配器构造 `cardData.cardParamMap`，字符串原样传递，其他变量值编码为 JSON 字符串。
+- `private_data` 按用户 ID 提供变量，例如 `{"u1": {"title": "仅自己可见"}}`，创建和更新均发送 `privateData.u1.cardParamMap`。`cardData` 与 `privateData` 各限 256 KiB。
+- `card_update_options` 是布尔选项字典，如 `{"updateCardDataByKey": True}`。这些参数不接受预先序列化的字符串。字段结构见[官方 SDK](https://github.com/alibabacloud-go/dingtalk/blob/master/card_1_0/client.go) 的 `CreateAndDeliverRequest` 和 `UpdateCardRequest`。
 - 回调固定走 Stream：创建请求固定带 `callbackType: "STREAM"`，不需要注册公网回调地址，也不提供 HTTP 回调模式。
 - `im_group_open_deliver_model` 要求场域含 `IM_GROUP`；`im_robot_open_deliver_model` 要求场域含 `IM_ROBOT` 或 `IM_SINGLE`。
 - 回执必须含 `result.deliverResults`；存在 `success != true` 的项时抛 `CardDeliveryError`，`error.failures` 为失败明细。

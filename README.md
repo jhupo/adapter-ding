@@ -24,7 +24,7 @@ nonebot.run()
 
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
-| `dingtalk_event_subscriptions` | `["*"]` | `EVENT` 帧的订阅 topic，支持 Glob，匹配 `headers.topic` 与 `headers.eventType` |
+| `dingtalk_language` | `zh-CN` | Stream 日志和内置插件说明的语言，可选 `en-US`；不翻译业务消息 |
 | `dingtalk_max_download_bytes` | `52428800` | `bot.download_file()` 未显式传 `max_bytes` 时的下载上限 |
 | `dingtalk_request_timeout` | `30.0` | 开放平台 HTTP 请求超时（秒） |
 
@@ -48,26 +48,15 @@ async def reply(event: MessageEvent) -> None:
 
 会话回复（`bot.send`）支持文本、Markdown、@人、链接、actionCard、feedCard 与 empty；图片、文件等需要先上传再主动发送，适配器在回复里遇到出站媒体段时会自动走主动发送。`bot.send(event, message, at_sender=True)` 会追加 @发送者。`sessionWebhook` 缺失或过期时抛错，不回退主动发送。
 
-## 订阅开放平台事件
+## 可选：订阅消息已读与撤回
 
-1. 在钉钉开发者后台打开目标应用，在「开发配置 → 事件订阅」选择「Stream 模式推送」。
-2. 启动已配置该应用凭据的适配器，在后台点击「已完成接入，验证连接通道」并保存。
-3. 在事件订阅列表中勾选业务需要的机器人事件，并按该事件的要求开通权限。配置步骤见[钉钉事件推送文档](https://open.dingtalk.com/document/development/configure-stream-push)。
-
-事件按 `headers.eventType` 路由到 `nonebot.adapters.dingtalk.events` 中的类型化事件类，未注册的事件回退为泛型 `SubscriptionEvent`。`event.data` 保留原始业务字段，`event.event_id` 可用于业务幂等。
+默认只接收机器人消息和模板卡片回调。已读查询、主动撤回不需要插件。要接收异步通知，在注册适配器后、运行前加载随包提供的插件：
 
 ```python
-from nonebot import on_type
-from nonebot.log import logger
-from nonebot.adapters.dingtalk.events import ChatAddMemberEvent
-
-
-@on_type(ChatAddMemberEvent).handle()
-async def member_added(event: ChatAddMemberEvent) -> None:
-    logger.info("群 {} 新增成员 {}", event.open_conversation_id, event.user_ids)
+nonebot.load_plugin("nonebot.adapters.dingtalk.builtins.dingtalk_events")
 ```
 
-事件清单与字段见 [事件订阅](docs/05-events.md)。
+插件默认只分发 `robot_msg_read`、`robot_msg_recall`。还需在钉钉后台开通对应事件。配置、类型导入与迁移见[事件订阅](docs/05-events.md)。
 
 ## 发送模板卡片
 
@@ -110,9 +99,9 @@ await bot.update_template_card(event.out_track_id, {"title": "已处理"})
 | --- | --- |
 | 接收对话 | 机器人私聊与群聊 @ 消息，解析文本、富文本与附件引用，补齐 `createAt`/`senderPlatform`/`robotCode`/`senderUnionId`/`atUsers[].staffId\|unionId`，并识别调用量超量（`errorCode 20001`）。[接收消息](https://open.dingtalk.com/document/development/receive-message) |
 | 会话回复 | 文本、Markdown、@人、link、actionCard、feedCard、empty；出站图片/文件自动改走主动发送 |
-| 事件 | 机器人消息、卡片回调与 20 个类型化订阅事件，未注册事件回退 `SubscriptionEvent` |
+| 事件 | 机器人消息与卡片回调；可选插件提供已读和撤回通知 |
 | 主动发送 | 群聊、1–20 个 staffId 的批量单聊；link、actionCard、语音、视频、文件、图片模板。[消息模板](https://open.dingtalk.com/document/development/robot-message-type) |
-| 消息管理 | 群聊/单聊已读查询与撤回、DING 发送与撤回、群内机器人列表、快捷入口 set/query/clear。[机器人 API 清单](https://open.dingtalk.com/document/development/robot-overview) |
+| 消息管理 | 群聊/单聊已读查询与撤回、DING 发送与撤回。[机器人 API 清单](https://open.dingtalk.com/document/development/robot-overview) |
 | 媒体 | 上传（文件/图片/语音/视频，token 失效时用 `gettoken` 回退重试一次）、受限流式下载到内存或落盘 |
 | 卡片 | 新版模板卡片：创建投放、实例更新；按钮与表单经 Stream 回传 |
 
@@ -155,8 +144,7 @@ receipt = await bot.send_group_message("openConversationId", "sampleText", {"con
 - **不搞 HTTP 推送**：事件订阅与卡片回调都只走 Stream。删除 `bot.register_card_callbacks()`、`call_api("register_card_callbacks")` 与 `POST /v1.0/card/callbacks/register`，`create_template_card()` 与 `Card` 段不再接受 `callback_type`/`callback_route_key`。
 - **`CardCallbackEvent` 字段重写**：`action_name`、`context` 移除，改为 `action_ids`、`params`、`content`；事件类型为 `notice`。
 - **内部实现下沉到 `internal/`**：`models/payload.py` 删除，协议与连接迁到 `internal/protocol.py`、`internal/stream.py`，接口处理器迁到 `internal/endpoints/`。`Adapter` 不再暴露 `request_json()` 与 `_api_*` 方法。
-- **Stream 协议修正**：校验 `specVersion`；CALLBACK ACK 的 data 由 `{"response": null}` 改为 `{}`；未知 topic 回 404（原先 500）；先 ACK 再去重与分发；去重键按帧类型区分；握手带 `localIp` 与事件 Glob 订阅。
-- **订阅事件类型化**：`on_type(SubscriptionEvent)` 仍可用，但已注册事件会派发为 `events.py` 中的具体类。
+- **Stream 协议修正**：校验 `specVersion`；CALLBACK ACK 的 data 由 `{"response": null}` 改为 `{}`；未知 topic 回 404（原先 500）；先 ACK 再去重与分发；去重键按帧类型区分；握手带 `localIp` 。
 - **新增异常**：`ApiRejected`（新网关业务错误码）、`CardDeliveryError`（卡片投放失败项）。
 - **消息段与回复面扩展**：新增 `Link`、`ActionCard`、`FeedCard`、`Empty` 段；`bot.send()` 去掉 `at_all` 参数，保留 `at_sender`。
 

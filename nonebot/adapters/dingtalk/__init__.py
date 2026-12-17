@@ -8,7 +8,6 @@ from .event import GroupMessageEvent as GroupMessageEvent
 from .event import MessageEvent as MessageEvent
 from .event import NoticeEvent as NoticeEvent
 from .event import PrivateMessageEvent as PrivateMessageEvent
-from .event import SubscriptionEvent as SubscriptionEvent
 from .exception import ApiRejected as ApiRejected
 from .exception import CardDeliveryError as CardDeliveryError
 from .exception import DingTalkProtocolError as DingTalkProtocolError

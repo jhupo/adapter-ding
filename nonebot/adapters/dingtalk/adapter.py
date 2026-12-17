@@ -1,6 +1,9 @@
 """Connect configured DingTalk bots to the NoneBot lifecycle."""
 
+from collections.abc import Callable
 from functools import partial
+from importlib.resources import files
+import json
 from typing import Any
 from typing_extensions import override
 
@@ -14,7 +17,7 @@ from nonebot.adapters import Bot as BaseBot
 
 from .bot import Bot
 from .config import Config
-from .event import parse_event
+from .event import Event, parse_event
 from .internal.endpoints import ENDPOINT_HANDLERS
 from .internal.protocol import FrameType, StreamFrame, StreamTopic
 from .internal.stream import StreamClient
@@ -39,17 +42,22 @@ class Adapter(BaseAdapter):
             )
 
         self.dingtalk_config = get_plugin_config(Config)
+        self.messages: dict[str, str] = json.loads(
+            files(__package__)
+            .joinpath("i18n", f"{self.dingtalk_config.dingtalk_language}.json")
+            .read_text(encoding="utf-8")
+        )
+        self.subscription_parser: Callable[[StreamFrame, str], Event | None] | None = None
         self.on_ready(self._startup)
 
     def _build_subscriptions(self) -> list[dict[str, str]]:
-        return [
+        subscriptions = [
             {"type": FrameType.CALLBACK, "topic": StreamTopic.BOT_MESSAGE},
             {"type": FrameType.CALLBACK, "topic": StreamTopic.CARD_CALLBACK},
-            *(
-                {"type": FrameType.EVENT, "topic": pattern}
-                for pattern in self.dingtalk_config.dingtalk_event_subscriptions
-            ),
         ]
+        if self.subscription_parser is not None:
+            subscriptions.append({"type": FrameType.EVENT, "topic": "*"})
+        return subscriptions
 
     async def _startup(self) -> None:
         for bot_config in self.dingtalk_config.dingtalk_bots:
@@ -63,6 +71,7 @@ class Adapter(BaseAdapter):
             client_id=bot.bot_config.client_id,
             client_secret=bot.bot_config.client_secret.get_secret_value(),
             subscriptions=self._build_subscriptions(),
+            messages=self.messages,
             on_frame=partial(self._dispatch_frame, bot),
             on_connect=partial(self.bot_connect, bot),
             on_disconnect=partial(self.bot_disconnect, bot),
@@ -72,12 +81,17 @@ class Adapter(BaseAdapter):
 
     async def _dispatch_frame(self, bot: Bot, frame: StreamFrame) -> None:
         try:
-            event = parse_event(frame, bot.self_id)
+            if frame.type == FrameType.EVENT and self.subscription_parser is not None:
+                event = self.subscription_parser(frame, bot.self_id)
+                if event is None:
+                    return
+            else:
+                event = parse_event(frame, bot.self_id)
         except ValueError as exc:
-            log("WARNING", f"Invalid {frame.type} {frame.message_id!r}: {exc}")
+            log("WARNING", self.messages["invalid"].format(kind=frame.type, message_id=frame.message_id, error=exc))
             return
         if event is None:
-            log("WARNING", f"Unhandled {frame.type} topic {frame.topic!r}.")
+            log("WARNING", self.messages["unhandled"].format(kind=frame.type, topic=frame.topic))
             return
         self.driver.task_group.start_soon(handle_event, bot, event)
 

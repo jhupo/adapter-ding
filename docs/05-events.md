@@ -1,53 +1,41 @@
-# 事件订阅
+# 可选插件：机器人消息通知
 
-`EVENT` 帧按 `headers.eventType` 路由到 `nonebot.adapters.dingtalk.events` 中的类型化事件类；未注册或帧头缺 `eventType` 时回退为泛型 `SubscriptionEvent`。
+默认不订阅开放平台 `EVENT`。机器人单聊、群聊、卡片点击和表单提交都属于 `CALLBACK`，不需要加载插件。查询已读状态和主动撤回也不依赖插件。
 
-## 公共字段
+## 启用
 
-`SubscriptionEvent`（`event.py`）：
+在钉钉开发者后台选择 [Stream 模式推送](https://open.dingtalk.com/document/development/configure-stream-push)，勾选需要的事件并开通权限。注册 `Adapter` 后、启动前加载插件，再验证连接通道。可以在业务插件中直接用 NoneBot 的 `require` 加载并声明依赖：
 
-| 字段 | 来源 |
-| --- | --- |
-| `self_id` | 当前机器人 Client ID |
-| `event_type` | `headers.eventType` |
-| `event_id` | `headers.eventId` |
-| `corp_id` | `headers.eventCorpId` |
-| `born_time` | `headers.eventBornTime` |
-| `data` | 帧 `data` 原始字典 |
+```python
+from nonebot import on_type, require
+from nonebot.log import logger
 
-`get_type()` 返回 `"notice"`，`get_event_name()` 返回 `notice.{event_type}`。数据里的键会按别名填充到具体类的字段上，基类字段（`event_type`/`event_id`/`corp_id`/`born_time`/`data`）以帧头为准。
+require("nonebot.adapters.dingtalk.builtins.dingtalk_events")
+from nonebot.adapters.dingtalk.builtins.dingtalk_events import RobotMessageReadEvent
 
-## 已注册事件
 
-| eventType | 事件类 | 主要字段 |
+@on_type(RobotMessageReadEvent).handle()
+async def on_read(event: RobotMessageReadEvent) -> None:
+    logger.info("Read receipt: {}", event.process_query_key)
+```
+
+也可以在入口调用 `nonebot.load_plugin("nonebot.adapters.dingtalk.builtins.dingtalk_events")`。不要先用普通 `import` 导入插件模块。仅配置环境变量不会加载插件。
+
+## 选择事件
+
+| 默认事件 | 类型 | NoneBot 事件名 |
 | --- | --- | --- |
-| `chat_add_member` | `ChatAddMemberEvent` | `time_stamp`、`chat_id`、`open_conversation_id`、`user_ids`、`union_ids`、`operator`、`operator_union_id` |
-| `chat_remove_member` | `ChatRemoveMemberEvent` | 同上 |
-| `chat_update_owner` | `ChatUpdateOwnerEvent` | `owner`、`time_stamp`、`operator_union_id`、`open_conversation_id` |
-| `chat_update_title` | `ChatUpdateTitleEvent` | `title`、`chat_id`、`operator`、`operator_union_id`、`open_conversation_id` |
-| `chat_quit` | `ChatQuitEvent` | `time_stamp`、`chat_id`、`operator`、`operator_union_id`、`open_conversation_id` |
-| `chat_disband` | `ChatDisbandEvent` | 同上 |
-| `robot_msg_recall` | `RobotMessageRecallEvent` | `union_id`、`operate_time`、`robot_code`、`open_conversation_id`、`user_id`、`process_query_key` |
-| `robot_msg_read` | `RobotMessageReadEvent` | 同上 |
-| `chat_template_change` | `ChatTemplateChangeEvent` | `template_id`、`status`、`changed_time_stamp`、`open_conversation_id`、`operator` |
-| `im_cool_app_install` | `CoolAppInstallEvent` | `cool_app_code`、`robot_code`、`open_conversation_id`、`open_conversation_corp_id`、`operate_time`、`operator` |
-| `im_cool_app_uninstall` | `CoolAppUninstallEvent` | 同上 |
-| `single_conversation_cool_app_install` | `SingleChatCoolAppInstallEvent` | 同上 + `single_chat_other_user_id` |
-| `single_conversation_cool_app_uninstall` | `SingleChatCoolAppUninstallEvent` | 同上 |
-| `user_modify_org` | `UserModifyOrgEvent` | `time_stamp`、`user_ids`、`diff_info` |
-| `user_add_org` | `UserAddOrgEvent` | `time_stamp`、`user_ids` |
-| `user_leave_org` | `UserLeaveOrgEvent` | `union_id`、`ding_id`、`user_id` |
-| `bpms_instance_change` | `BpmsInstanceChangeEvent` | `process_instance_id`、`process_code`、`change_type`、`title`、`create_time`、`finish_time`、`business_id`、`staff_id`、`url`、`version`、`biz_category_id`、`business_type` |
-| `bpms_task_change` | `BpmsTaskChangeEvent` | 同上 + `task_id`、`remark` |
-| `workflow_instance_change_broadcast` | `WorkflowInstanceChangeBroadcastEvent` | `result`、`process_instance_id`、`process_code`、`change_type`、`title`、`create_time`、`finish_time`、`business_id`、`staff_id`、`url`、`version` |
-| `workflow_task_change_broadcast` | `WorkflowTaskChangeBroadcastEvent` | 同上 + `task_id`、`remark` |
+| `robot_msg_read` | `RobotMessageReadEvent` | `notice.robot_msg_read` |
+| `robot_msg_recall` | `RobotMessageRecallEvent` | `notice.robot_msg_recall` |
 
-注册表为 `events.SUBSCRIPTION_EVENTS`（`eventType -> 事件类`）。
+用 `on_type(RobotMessageStatusEvent)` 同时处理两者。可用字段包括 `process_query_key`、`open_conversation_id`、`robot_code`、`user_id`、`union_id` 和 `operate_time`，未提供时为 `None`。
 
-## 订阅范围
+`DINGTALK_EVENT_SUBSCRIPTIONS` **替换**默认名单，对所有机器人生效。只收已读通知时设置：
 
-`Adapter` 握手时按 `dingtalk_event_subscriptions`（默认 `["*"]`，支持 Glob）订阅 `EVENT`。匹配 `headers.topic` 或 `headers.eventType`；未匹配的帧回 ACK `code=404` 且不派发。
+```dotenv
+DINGTALK_EVENT_SUBSCRIPTIONS=["robot_msg_read"]
+```
 
-## 幂等
+插件握手使用 `EVENT:*`，本地只按 `headers.eventType` 精确匹配。名单不能为空，不支持 Glob；从 0.5.0 升级时请移除旧的 `["*"]` 或改为具体事件名。若要减少平台推送量，请同时调整钉钉后台勾选项。
 
-`EVENT` 帧的幂等键为 `EVENT:{headers.eventId}`（缺失时回退 `{topic}:{messageId}`）。ACK 成功后写入去重窗口，重复投递只派发一次。需要跨进程或重启去重时，插件应自行持久化 `event.event_id`。
+显式列出的其他事件使用 `SubscriptionEvent`，不再提供群管理、酷应用、组织或审批等专用类型。通过 `event.event_type` 区分，`event.data` 保留原始业务数据。`self_id` 来自当前机器人，`event_id`、`corp_id`、`born_time` 来自帧头，不会被业务数据覆盖。缺少事件类型或未选中的事件成功确认后跳过。

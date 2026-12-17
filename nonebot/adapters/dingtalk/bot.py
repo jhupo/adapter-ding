@@ -258,22 +258,6 @@ class Bot(BaseBot):
         """Recall a DING using the original robot code."""
         return await self.call_api("recall_ding", open_ding_id=open_ding_id)
 
-    async def query_group_robots(self, open_conversation_id: str) -> dict[str, Any]:
-        """List robot instances in a group."""
-        return await self.call_api("query_group_robots", open_conversation_id=open_conversation_id)
-
-    async def set_robot_plugins(self, plugin_info_list: Sequence[dict[str, Any]]) -> dict[str, Any]:
-        """Set robot shortcuts."""
-        return await self.call_api("set_plugins", plugin_info_list=list(plugin_info_list))
-
-    async def query_robot_plugins(self) -> dict[str, Any]:
-        """List robot shortcuts."""
-        return await self.call_api("query_plugins")
-
-    async def clear_robot_plugins(self) -> dict[str, Any]:
-        """Clear robot shortcuts."""
-        return await self.call_api("clear_plugins")
-
     async def create_template_card(
         self,
         card_template_id: str,
@@ -281,7 +265,7 @@ class Bot(BaseBot):
         open_space_id: str,
         *,
         card_data: dict[str, Any] | None = None,
-        private_data: dict[str, Any] | None = None,
+        private_data: dict[str, dict[str, Any]] | None = None,
         im_group_open_deliver_model: dict[str, Any] | None = None,
         im_robot_open_deliver_model: dict[str, Any] | None = None,
         user_id_type: Literal[1, 2] = 1,
@@ -304,9 +288,8 @@ class Bot(BaseBot):
         out_track_id: str,
         card_data: dict[str, Any],
         *,
-        out_update_id: str | None = None,
-        user_private_data: dict[str, Any] | None = None,
-        card_update_options: dict[str, Any] | None = None,
+        private_data: dict[str, dict[str, Any]] | None = None,
+        card_update_options: dict[str, bool] | None = None,
         user_id_type: Literal[1, 2] | None = None,
     ) -> dict[str, Any]:
         """Update a template card instance."""
@@ -314,8 +297,7 @@ class Bot(BaseBot):
             "update_template_card",
             out_track_id=out_track_id,
             card_data=card_data,
-            out_update_id=out_update_id,
-            user_private_data=user_private_data,
+            private_data=private_data,
             card_update_options=card_update_options,
             user_id_type=user_id_type,
         )

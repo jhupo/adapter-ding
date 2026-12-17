@@ -1,7 +1,6 @@
 """Manage a single Stream connection, acknowledgments and reconnects."""
 
 from collections.abc import Awaitable, Callable, Sequence
-from fnmatch import fnmatch
 import secrets
 import socket
 
@@ -58,6 +57,7 @@ class StreamClient:
         client_secret: str,
         subscriptions: Sequence[dict[str, str]],
         on_frame: FrameHandler,
+        messages: dict[str, str],
         on_connect: Callable[[], None] | None = None,
         on_disconnect: Callable[[], None] | None = None,
         local_ip: str | None = None,
@@ -69,6 +69,7 @@ class StreamClient:
         self._client_id = client_id
         self._client_secret = client_secret
         self._subscriptions = [dict(item) for item in subscriptions]
+        self._messages = messages
         self._on_frame = on_frame
         self._on_connect = on_connect
         self._on_disconnect = on_disconnect
@@ -95,13 +96,13 @@ class StreamClient:
                 # Tickets are single-use. Reconnect with a fresh handshake.
                 continue
             except WebSocketClosed as exc:
-                log("WARNING", f"Stream closed for {self._client_id} (code={exc.code})")
+                log("WARNING", self._messages["closed"].format(bot=self._client_id, code=exc.code))
             except NetworkFailure as exc:
-                log("WARNING", f"Stream handshake failed for {self._client_id}: {exc}")
+                log("WARNING", self._messages["handshake"].format(bot=self._client_id, error=exc))
             except Exception as exc:
                 log(
                     "WARNING",
-                    f"Stream error for {self._client_id}",
+                    self._messages["error"].format(bot=self._client_id),
                     exception=exc,
                 )
             await anyio.sleep(delay + secrets.randbelow(500) / 1000)
@@ -131,7 +132,7 @@ class StreamClient:
             try:
                 frame = decode_frame(raw)
             except DingTalkProtocolError as exc:
-                log("WARNING", f"Discarded malformed Stream frame: {exc}")
+                log("WARNING", self._messages["malformed"].format(error=exc))
                 continue
 
             if frame.type == FrameType.SYSTEM:
@@ -143,11 +144,11 @@ class StreamClient:
                 continue
 
             if frame.type not in (FrameType.CALLBACK, FrameType.EVENT):
-                log("WARNING", f"Discarded unknown Stream frame type {frame.type!r}.")
+                log("WARNING", self._messages["unknown"].format(kind=frame.type))
                 continue
 
             if not self._is_subscribed(frame):
-                log("WARNING", f"Unsubscribed Stream topic {frame.topic!r}.")
+                log("WARNING", self._messages["unsubscribed"].format(topic=frame.topic))
                 if frame.message_id:
                     await ws.send_text(frame.build_ack(code=404))
                 continue
@@ -162,13 +163,7 @@ class StreamClient:
             await self._on_frame(frame)
 
     def _is_subscribed(self, frame: StreamFrame) -> bool:
-        for item in self._subscriptions:
-            if item.get("type") != frame.type:
-                continue
-            pattern = item.get("topic", "")
-            if frame.type == FrameType.EVENT:
-                if fnmatch(frame.topic, pattern) or fnmatch(frame.headers.event_type or "", pattern):
-                    return True
-            elif frame.topic == pattern:
-                return True
-        return False
+        return any(
+            item["type"] == frame.type and (item["topic"] == "*" or item["topic"] == frame.topic)
+            for item in self._subscriptions
+        )

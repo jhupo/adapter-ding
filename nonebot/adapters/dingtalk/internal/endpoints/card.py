@@ -1,10 +1,11 @@
 """Template card creation, delivery and updates."""
 
+import json
 from typing import TYPE_CHECKING, Any
 
 from nonebot.adapters.dingtalk.exception import CardDeliveryError, DingTalkProtocolError
 
-from ._base import encode_json_param, request_json, require_text, require_text_param
+from ._base import request_json, require_text, require_text_param
 
 if TYPE_CHECKING:
     from nonebot.adapters.dingtalk.adapter import Adapter
@@ -43,6 +44,32 @@ def _validate_deliver_models(spaces: set[str], group_model: Any, robot_model: An
         raise ValueError("im_robot_open_deliver_model requires an IM_ROBOT or IM_SINGLE open space.")
 
 
+def _card_data(params: dict[str, Any]) -> dict[str, dict[str, str]]:
+    if not isinstance(params, dict):
+        raise ValueError("Card parameters must be a dictionary.")
+    return {
+        "cardParamMap": {
+            key: value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+            for key, value in params.items()
+        }
+    }
+
+
+def _card_fields(data: dict[str, Any]) -> dict[str, Any]:
+    fields: dict[str, Any] = {}
+    if data.get("card_data") is not None:
+        fields["cardData"] = _card_data(data["card_data"])
+    if data.get("private_data") is not None:
+        private = data["private_data"]
+        if not isinstance(private, dict):
+            raise ValueError("private_data must map user IDs to card parameters.")
+        fields["privateData"] = {user: _card_data(params) for user, params in private.items()}
+    for key, value in fields.items():
+        if len(json.dumps(value, ensure_ascii=False).encode()) > CARD_DATA_LIMIT:
+            raise ValueError(f"{key} exceeds {CARD_DATA_LIMIT} bytes.")
+    return fields
+
+
 async def create(adapter: "Adapter", bot: "Bot", data: dict[str, Any]) -> Any:
     """Create and deliver a template card."""
     open_space_id = data.get("open_space_id")
@@ -58,10 +85,7 @@ async def create(adapter: "Adapter", bot: "Bot", data: dict[str, Any]) -> Any:
         "callbackType": "STREAM",
         "userIdType": int(data.get("user_id_type", 1)),
     }
-    if data.get("card_data") is not None:
-        body["cardData"] = encode_json_param(data["card_data"], "card_data", CARD_DATA_LIMIT)
-    if data.get("private_data") is not None:
-        body["privateData"] = encode_json_param(data["private_data"], "private_data", CARD_DATA_LIMIT)
+    body.update(_card_fields(data))
     if group_model is not None:
         body["imGroupOpenDeliverModel"] = group_model
     if robot_model is not None:
@@ -83,16 +107,14 @@ async def update(adapter: "Adapter", bot: "Bot", data: dict[str, Any]) -> Any:
     """Update a template card."""
     body: dict[str, Any] = {
         "outTrackId": require_text_param(data.get("out_track_id"), "out_track_id"),
-        "cardData": encode_json_param(data.get("card_data"), "card_data", CARD_DATA_LIMIT),
+        **_card_fields(data),
     }
-    if data.get("out_update_id") is not None:
-        body["outUpdateId"] = require_text_param(data["out_update_id"], "out_update_id")
-    if data.get("user_private_data") is not None:
-        body["userPrivateData"] = encode_json_param(data["user_private_data"], "user_private_data", CARD_DATA_LIMIT)
-    if data.get("card_update_options") is not None:
-        body["cardUpdateOptions"] = encode_json_param(
-            data["card_update_options"], "card_update_options", CARD_DATA_LIMIT
-        )
+    if "cardData" not in body:
+        raise ValueError("card_data is required for updates.")
+    if (options := data.get("card_update_options")) is not None:
+        if not isinstance(options, dict) or not all(isinstance(value, bool) for value in options.values()):
+            raise ValueError("card_update_options must map option names to booleans.")
+        body["cardUpdateOptions"] = options
     if data.get("user_id_type") is not None:
         body["userIdType"] = int(data["user_id_type"])
 

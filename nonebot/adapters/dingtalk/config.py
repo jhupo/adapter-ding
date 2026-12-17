@@ -1,5 +1,7 @@
 """DingTalk credentials supplied by the host project."""
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
 
@@ -18,10 +20,7 @@ class Config(BaseModel):
     model_config = ConfigDict(populate_by_name=True, hide_input_in_errors=True)
     dingtalk_bots: list[BotConfig] = Field(default_factory=list)
     dingtalk_max_download_bytes: int = Field(default=50 * 1024 * 1024, ge=0)
-    dingtalk_event_subscriptions: list[str] = Field(
-        default_factory=lambda: ["*"],
-        min_length=1,
-    )
+    dingtalk_language: Literal["zh-CN", "en-US"] = "zh-CN"
     dingtalk_request_timeout: float = Field(default=30.0, gt=0)
 
     @field_validator("dingtalk_bots")

@@ -35,15 +35,6 @@
 | `send_ding(content, receiver_user_ids, *, remind_type=1, call_voice=None)` | `POST /v1.0/robot/ding/send` | 应用内 ≤ 200 人，短信/电话 ≤ 20 人；回执必须含 `openDingId` |
 | `recall_ding(open_ding_id)` | `POST /v1.0/robot/ding/recall` | 须使用发送时的同一 `robotCode` |
 
-## 机器人管理
-
-| Bot 方法 | 路径 |
-| --- | --- |
-| `query_group_robots(open_conversation_id)` | `POST /v1.0/robot/groups/robots/query` |
-| `set_robot_plugins(plugin_info_list)` | `POST /v1.0/robot/plugins/set` |
-| `query_robot_plugins()` | `POST /v1.0/robot/plugins/query` |
-| `clear_robot_plugins()` | `POST /v1.0/robot/plugins/clear` |
-
 ## 媒体
 
 | Bot 方法 | 处理器 | 说明 |

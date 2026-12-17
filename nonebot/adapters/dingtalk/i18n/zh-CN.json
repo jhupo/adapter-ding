@@ -1,0 +1,13 @@
+{
+  "closed": "机器人 {bot} 的 Stream 连接已关闭（代码 {code}）",
+  "handshake": "机器人 {bot} 的 Stream 握手失败：{error}",
+  "error": "机器人 {bot} 的 Stream 连接异常",
+  "malformed": "已丢弃格式错误的 Stream 帧：{error}",
+  "unknown": "已丢弃未知类型的 Stream 帧：{kind!r}",
+  "unsubscribed": "未订阅的 Stream 主题：{topic!r}",
+  "invalid": "无效的 {kind} 帧 {message_id!r}：{error}",
+  "unhandled": "未处理的 {kind} 主题：{topic!r}",
+  "plugin_name": "钉钉事件订阅",
+  "plugin_description": "默认接收机器人消息已读和撤回通知。",
+  "plugin_usage": "使用 on_type 监听通知，按需配置 DINGTALK_EVENT_SUBSCRIPTIONS。"
+}

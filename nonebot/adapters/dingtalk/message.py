@@ -70,7 +70,7 @@ class MessageSegment(BaseMessageSegment["Message"]):
         out_track_id: str,
         *,
         card_data: dict[str, Any] | None = None,
-        private_data: dict[str, Any] | None = None,
+        private_data: dict[str, dict[str, Any]] | None = None,
     ) -> "TemplateCard":
         return TemplateCard(
             card_template_id,
@@ -188,7 +188,7 @@ class TemplateCard(MessageSegment):
         out_track_id: str,
         *,
         card_data: dict[str, Any] | None = None,
-        private_data: dict[str, Any] | None = None,
+        private_data: dict[str, dict[str, Any]] | None = None,
     ) -> None:
         if not isinstance(card_template_id, str) or not card_template_id.strip():
             raise ValueError("TemplateCard requires a non-empty card_template_id.")

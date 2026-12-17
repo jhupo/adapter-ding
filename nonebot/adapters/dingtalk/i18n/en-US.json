@@ -1,0 +1,13 @@
+{
+  "closed": "Stream closed for {bot} (code={code})",
+  "handshake": "Stream handshake failed for {bot}: {error}",
+  "error": "Stream error for {bot}",
+  "malformed": "Discarded malformed Stream frame: {error}",
+  "unknown": "Discarded unknown Stream frame type {kind!r}.",
+  "unsubscribed": "Unsubscribed Stream topic {topic!r}.",
+  "invalid": "Invalid {kind} {message_id!r}: {error}",
+  "unhandled": "Unhandled {kind} topic {topic!r}.",
+  "plugin_name": "DingTalk events",
+  "plugin_description": "Receive robot read receipts and recalls by default.",
+  "plugin_usage": "Use on_type to handle notices and DINGTALK_EVENT_SUBSCRIPTIONS to select event types."
+}

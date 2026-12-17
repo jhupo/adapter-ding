@@ -182,30 +182,14 @@ async def test_business_error_codes_are_mapped(api_factory) -> None:
 
 
 @pytest.mark.anyio
-async def test_robot_group_and_plugin_endpoints(api_factory) -> None:
-    _adapter, bot, calls, _queue = api_factory(
-        [
-            json_response(body={"chatbotInstanceVOList": [{"robotCode": "r1"}]}),
-            json_response(body={"success": True}),
-            json_response(body={"pluginInfoList": []}),
-            json_response(body={"success": True}),
-        ]
-    )
-    robots = await bot.query_group_robots("conv")
-    assert robots["chatbotInstanceVOList"][0]["robotCode"] == "r1"
-    assert calls[0].url.path == "/v1.0/robot/groups/robots/query"
+@pytest.mark.parametrize("api", ["query_group_robots", "set_plugins", "query_plugins", "clear_plugins"])
+async def test_management_apis_are_not_registered(api_factory, api) -> None:
+    from nonebot.exception import ApiNotAvailable
 
-    await bot.set_robot_plugins([{"name": "入口", "icon": "https://x/i.png"}])
-    assert calls[1].url.path == "/v1.0/robot/plugins/set"
-    assert calls[1].json == {"pluginInfoList": [{"name": "入口", "icon": "https://x/i.png"}]}
-
-    await bot.query_robot_plugins()
-    assert calls[2].url.path == "/v1.0/robot/plugins/query"
-    await bot.clear_robot_plugins()
-    assert calls[3].url.path == "/v1.0/robot/plugins/clear"
-
-    with pytest.raises(ValueError, match="plugin_info_list"):
-        await bot.set_robot_plugins(["nope"])
+    _, bot, calls, _ = api_factory([])
+    with pytest.raises(ApiNotAvailable):
+        await bot.call_api(api)
+    assert not calls
 
 
 @pytest.mark.anyio

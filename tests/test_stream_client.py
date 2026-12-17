@@ -12,13 +12,12 @@ from nonebot.adapters.dingtalk.event import (
     CardCallbackEvent,
     MessageEvent,
     PrivateMessageEvent,
-    SubscriptionEvent,
 )
-from nonebot.adapters.dingtalk.events import ChatAddMemberEvent
 from nonebot.adapters.dingtalk.internal.protocol import (
     SPEC_VERSION,
     FrameType,
     StreamTopic,
+    decode_frame,
 )
 
 
@@ -100,7 +99,6 @@ async def test_ping_echo_and_disconnect_reconnects_immediately(driver_factory, m
     assert body["subscriptions"] == [
         {"type": "CALLBACK", "topic": StreamTopic.BOT_MESSAGE},
         {"type": "CALLBACK", "topic": StreamTopic.CARD_CALLBACK},
-        {"type": "EVENT", "topic": "*"},
     ]
     assert body["ua"].startswith("nonebot-adapter-dingtalk/")
 
@@ -202,36 +200,71 @@ async def test_card_callback_acks_empty_object(driver_factory, monkeypatch) -> N
     assert event.get_event_name() == "notice.card_callback"
 
 
+def test_language_resources_and_disabled_subscriptions(driver_factory):
+    from string import Formatter
+
+    default = Adapter(driver_factory([], config=NoneBotConfig(dingtalk_event_subscriptions=["custom"])))
+    assert default.subscription_parser is None
+    assert default.messages["plugin_name"] == "钉钉事件订阅"
+    english = Adapter(driver_factory([], config=NoneBotConfig(dingtalk_language="en-US")))
+    assert default.messages.keys() == english.messages.keys()
+    for key, text in default.messages.items():
+        assert {field for _, field, _, _ in Formatter().parse(text) if field is not None} == {
+            field for _, field, _, _ in Formatter().parse(english.messages[key]) if field is not None
+        }
+
+
 @pytest.mark.anyio
-async def test_event_subscriptions_use_glob_patterns(driver_factory, monkeypatch) -> None:
+async def test_builtin_event_plugin(driver_factory, monkeypatch) -> None:
+    import nonebot
+
+    frames = [
+        event_frame("m1", "robot_msg_read", {"processQueryKey": "k", "self_id": "bad", "event_id": "bad"}),
+        event_frame("m1", "robot_msg_read"),
+        event_frame("m2", "robot_msg_recall"),
+        event_frame("m3", "chat_add_member"),
+    ]
     driver = driver_factory(
-        [[event_frame("m1", "chat_add_member"), event_frame("m2", "user_add_org")]],
+        [frames],
         config=NoneBotConfig(
             dingtalk_bots=[{"DINGTALK_CLIENT_ID": "bot", "DINGTALK_SECRET": "s"}],
-            dingtalk_event_subscriptions=["chat_*"],
+            dingtalk_language="en-US",
         ),
     )
-    Adapter(driver)
-    delivered: list[SubscriptionEvent] = []
-    done = anyio.Event()
+    monkeypatch.setattr(driver, "_adapters", {})
+    driver.register_adapter(Adapter)
+    plugin = nonebot.load_plugin("nonebot.adapters.dingtalk.builtins.dingtalk_events")
+    assert plugin is not None
+    assert plugin.metadata.name == "DingTalk events"
+    events = plugin.module
+    with pytest.raises(ValueError, match="pattern"):
+        events.Config(dingtalk_event_subscriptions=["*"])
+    delivered = []
 
     async def receive(bot, event):
         delivered.append(event)
-        done.set()
 
     monkeypatch.setattr("nonebot.adapters.dingtalk.adapter.handle_event", receive)
     async with driver._lifespan:
         with anyio.fail_after(2):
-            await done.wait()
-            while len(_acks(driver)) < 2:
+            while len(_acks(driver)) < 4 or len(delivered) < 2:
                 await anyio.lowlevel.checkpoint()
+    assert driver.http_requests[0].json["subscriptions"][-1] == {"type": "EVENT", "topic": "*"}
+    assert [ack["code"] for ack in _acks(driver)] == [200] * 4
+    assert [type(event) for event in delivered] == [events.RobotMessageReadEvent, events.RobotMessageRecallEvent]
+    read = delivered[0]
+    assert (read.process_query_key, read.self_id, read.event_id) == ("k", "bot", "ev-m1")
+    assert read.data["event_id"] == "bad"
+    assert read.get_event_name() == "notice.robot_msg_read"
 
-    assert isinstance(delivered[0], ChatAddMemberEvent)
-    assert delivered[0].get_event_name() == "notice.chat_add_member"
-    assert [(ack["code"], ack["headers"]["messageId"]) for ack in _acks(driver)] == [
-        (200, "m1"),
-        (404, "m2"),
-    ]
+    monkeypatch.setattr(
+        events, "_subscriptions", events.Config(dingtalk_event_subscriptions=["custom"]).dingtalk_event_subscriptions
+    )
+    custom = events.parse_subscription(decode_frame(event_frame("x", "custom", {"a": 1})), "bot")
+    assert type(custom) is events.SubscriptionEvent
+    assert custom.data == {"a": 1}
+    assert not custom.model_extra
+    assert events.parse_subscription(decode_frame(event_frame("y", "robot_msg_read")), "bot") is None
 
 
 @pytest.mark.anyio
@@ -313,6 +346,7 @@ async def test_unexpected_decoder_failure_is_not_a_bad_frame(driver_factory, mon
         client_id="id",
         client_secret="secret",
         subscriptions=[],
+        messages=Adapter(driver).messages,
         on_frame=AsyncMock(),
         local_ip="127.0.0.1",
     )

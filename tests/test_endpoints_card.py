@@ -25,7 +25,7 @@ async def test_create_template_card_body(api_factory) -> None:
         "track-1",
         "dtv1.card//IM_GROUP.conv",
         card_data={"title": "公告"},
-        private_data={"uid": "u1"},
+        private_data={"u1": {"count": 2}},
         im_group_open_deliver_model={"robotCode": "bot"},
     )
     assert receipt["result"]["outTrackId"] == "track-1"
@@ -37,8 +37,8 @@ async def test_create_template_card_body(api_factory) -> None:
         "openSpaceId": "dtv1.card//IM_GROUP.conv",
         "callbackType": "STREAM",
         "userIdType": 1,
-        "cardData": '{"title": "公告"}',
-        "privateData": '{"uid": "u1"}',
+        "cardData": {"cardParamMap": {"title": "公告"}},
+        "privateData": {"u1": {"cardParamMap": {"count": "2"}}},
         "imGroupOpenDeliverModel": {"robotCode": "bot"},
     }
 
@@ -60,6 +60,10 @@ async def test_create_template_card_validates_open_space_and_models(
         await bot.create_template_card("", "track", "dtv1.card//IM_GROUP.c")
     with pytest.raises(ValueError, match="exceeds"):
         await bot.create_template_card("tpl", "track", "dtv1.card//IM_GROUP.c", card_data={"k": "x" * 300000})
+    with pytest.raises(ValueError, match="dictionary"):
+        await bot.update_template_card("track", {}, private_data={"u1": "bad"})
+    with pytest.raises(ValueError, match="card_update_options"):
+        await bot.update_template_card("track", {}, card_update_options={"updateCardDataByKey": "false"})
     assert calls == []
 
 
@@ -110,8 +114,7 @@ async def test_update_template_card_uses_put(api_factory) -> None:
     await bot.update_template_card(
         "track",
         {"title": "已更新"},
-        out_update_id="u-1",
-        user_private_data={"n": 1},
+        private_data={"u1": {"n": 1}},
         card_update_options={"updateCardDataByKey": True},
         user_id_type=1,
     )
@@ -119,10 +122,9 @@ async def test_update_template_card_uses_put(api_factory) -> None:
     assert calls[0].url.path == "/v1.0/card/instances"
     assert calls[0].json == {
         "outTrackId": "track",
-        "cardData": '{"title": "已更新"}',
-        "outUpdateId": "u-1",
-        "userPrivateData": '{"n": 1}',
-        "cardUpdateOptions": '{"updateCardDataByKey": true}',
+        "cardData": {"cardParamMap": {"title": "已更新"}},
+        "privateData": {"u1": {"cardParamMap": {"n": "1"}}},
+        "cardUpdateOptions": {"updateCardDataByKey": True},
         "userIdType": 1,
     }
 

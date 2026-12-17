@@ -1,6 +1,6 @@
 """Map NoneBot API names to DingTalk endpoint handlers."""
 
-from . import card, media, message, robot
+from . import card, media, message
 from ._base import EndpointHandler
 
 ENDPOINT_HANDLERS: dict[str, EndpointHandler] = {
@@ -18,10 +18,6 @@ ENDPOINT_HANDLERS: dict[str, EndpointHandler] = {
     "get_file_download_url": media.get_file_url,
     "download_file": media.download_bytes,
     "download_file_to_path": media.download_to_path,
-    "query_group_robots": robot.query_group_robots,
-    "set_plugins": robot.set_plugins,
-    "query_plugins": robot.query_plugins,
-    "clear_plugins": robot.clear_plugins,
 }
 
 __all__ = ["ENDPOINT_HANDLERS", "EndpointHandler"]

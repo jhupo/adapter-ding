@@ -97,17 +97,6 @@ class NoticeEvent(Event):
     TYPE: ClassVar[str] = "notice"
 
 
-class SubscriptionEvent(NoticeEvent):
-    event_type: str = ""
-    event_id: str = ""
-    corp_id: str | None
-    born_time: int | None
-    data: dict[str, Any] = Field(repr=False)
-
-    def get_event_name(self) -> str:
-        return f"notice.{self.EVENT_NAME or self.event_type}"
-
-
 class CardCallbackEvent(ConversationEvent, NoticeEvent):
     """A template card button click or form submission."""
 
@@ -163,30 +152,7 @@ def _parse_card_callback_event(frame: StreamFrame, self_id: str) -> CardCallback
     )
 
 
-def _parse_subscription_event(frame: StreamFrame, self_id: str) -> SubscriptionEvent:
-    from .events import SUBSCRIPTION_EVENTS
-
-    headers = frame.headers
-    # Route by header event type only.
-    event_type = headers.event_type or ""
-    cls = SUBSCRIPTION_EVENTS.get(event_type, SubscriptionEvent)
-    data = frame.data or {}
-    # Envelope fields take precedence over business data.
-    payload: dict[str, Any] = {
-        **data,
-        "self_id": self_id,
-        "event_type": event_type,
-        "event_id": headers.event_id or "",
-        "corp_id": headers.event_corp_id,
-        "born_time": headers.event_born_time,
-        "data": data,
-    }
-    return cls.model_validate(payload)
-
-
 def parse_event(frame: StreamFrame, self_id: str) -> Event | None:
-    if frame.type == FrameType.EVENT:
-        return _parse_subscription_event(frame, self_id)
     if frame.type != FrameType.CALLBACK:
         return None
     if frame.topic == StreamTopic.BOT_MESSAGE:
