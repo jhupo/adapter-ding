@@ -1,1 +1,1 @@
-"""DingTalk 适配器内部实现（不对外导出）。"""
+"""DingTalk protocol and transport internals."""

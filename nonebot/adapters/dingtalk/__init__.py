@@ -11,13 +11,13 @@ from .event import PrivateMessageEvent as PrivateMessageEvent
 from .event import SubscriptionEvent as SubscriptionEvent
 from .exception import ApiRejected as ApiRejected
 from .exception import CardDeliveryError as CardDeliveryError
+from .exception import DingTalkProtocolError as DingTalkProtocolError
+from .exception import LegacyApiRejected as LegacyApiRejected
 from .exception import NetworkFailure as NetworkFailure
-from .exception import ReplyRejected as ReplyRejected
-from .exception import StreamProtocolError as StreamProtocolError
 from .message import Message as Message
 from .message import MessageSegment as MessageSegment
 from .permission import EXTERNAL as EXTERNAL
 from .permission import GROUP as GROUP
 from .permission import GROUP_ADMIN as GROUP_ADMIN
-from .permission import GROUP_MEMBER as GROUP_MEMBER
+from .permission import INTERNAL as INTERNAL
 from .permission import PRIVATE as PRIVATE

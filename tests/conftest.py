@@ -64,17 +64,10 @@ class _FakeWebSocket(WebSocket):
 
 
 class _FakeClientDriver(Driver, HTTPClientMixin, WebSocketClientMixin):
-    def __init__(
-        self, ws_batches: list[list[str]], *, config: NoneBotConfig | None = None
-    ) -> None:
+    def __init__(self, ws_batches: list[list[str]], *, config: NoneBotConfig | None = None) -> None:
         super().__init__(
             Env(),
-            config
-            or NoneBotConfig(
-                dingtalk_bots=[
-                    {"DINGTALK_CLIENT_ID": "bot", "DINGTALK_SECRET": "secret"}
-                ]
-            ),
+            config or NoneBotConfig(dingtalk_bots=[{"DINGTALK_CLIENT_ID": "bot", "DINGTALK_SECRET": "secret"}]),
         )
         self._ws_batches = list(ws_batches)
         self.http_requests: list[Request] = []
@@ -104,16 +97,11 @@ class _FakeClientDriver(Driver, HTTPClientMixin, WebSocketClientMixin):
                     }
                 ).encode(),
             )
-        if (
-            str(setup.url)
-            == "https://oapi.dingtalk.com/robot/sendBySession?session=test"
-        ):
+        if str(setup.url) == "https://oapi.dingtalk.com/robot/sendBySession?session=test":
             return Response(200, content=b'{"errcode":0,"errmsg":"ok"}')
         raise AssertionError(f"Unexpected HTTP request to {setup.url.host}")
 
-    async def stream_request(
-        self, setup: Request, *, chunk_size: int = 1024
-    ) -> AsyncGenerator[Response, None]:
+    async def stream_request(self, setup: Request, *, chunk_size: int = 1024) -> AsyncGenerator[Response, None]:
         yield Response(200, content=b"")
 
     def get_session(self, *args: Any, **kwargs: Any) -> HTTPClientSession:
@@ -148,9 +136,7 @@ def driver_factory(monkeypatch):
 def callbacks():
     from pathlib import Path
 
-    return json.loads(
-        (Path(__file__).parent / "fixtures/callbacks.json").read_text(encoding="utf8")
-    )
+    return json.loads((Path(__file__).parent / "fixtures/callbacks.json").read_text(encoding="utf8"))
 
 
 def json_response(status_code: int = 200, body: Any = None, headers=None) -> Response:
@@ -163,15 +149,15 @@ def json_response(status_code: int = 200, body: Any = None, headers=None) -> Res
 
 @pytest.fixture
 def api_factory(driver_factory, monkeypatch):
-    """构造 Adapter/Bot，并把 `adapter.request` 换成按顺序出队的假响应。"""
+    """Build a bot and serve queued responses through its adapter."""
 
     def create(responses):
         from nonebot.adapters.dingtalk import Adapter, Bot
-        from nonebot.adapters.dingtalk.config import BotInfo
+        from nonebot.adapters.dingtalk.config import BotConfig
 
         driver = driver_factory([])
         adapter = Adapter(driver)
-        bot = Bot(adapter, BotInfo(client_id="bot", client_secret="secret"))
+        bot = Bot(adapter, BotConfig(client_id="bot", client_secret="secret"))
         bot._token = "token"
         bot._token_expires = float("inf")
         queue = list(responses)

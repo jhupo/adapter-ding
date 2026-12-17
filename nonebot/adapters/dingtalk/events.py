@@ -1,4 +1,4 @@
-"""钉钉开放平台订阅事件的类型化事件类与注册表。"""
+"""Typed subscription events and their routing table."""
 
 from typing import Any, ClassVar, Literal
 
@@ -8,7 +8,7 @@ from .event import SubscriptionEvent
 
 
 class ChatMemberEvent(SubscriptionEvent):
-    """群成员增减事件（chat_add_member / chat_remove_member）。"""
+    """Group membership changes."""
 
     time_stamp: int | None = Field(None, alias="timeStamp")
     chat_id: str | None = Field(None, alias="chatId")
@@ -51,7 +51,7 @@ class ChatUpdateTitleEvent(SubscriptionEvent):
 
 
 class ChatLifecycleEvent(SubscriptionEvent):
-    """群解散或成员退群事件（chat_quit / chat_disband）。"""
+    """Group disbandment or departure."""
 
     time_stamp: int | None = Field(None, alias="timeStamp")
     chat_id: str | None = Field(None, alias="chatId")
@@ -71,7 +71,7 @@ class ChatDisbandEvent(ChatLifecycleEvent):
 
 
 class RobotMessageStatusEvent(SubscriptionEvent):
-    """机器人消息撤回与已读事件（robot_msg_recall / robot_msg_read）。"""
+    """Robot message recalls and read receipts."""
 
     union_id: str | None = Field(None, alias="unionId")
     operate_time: str | int | None = Field(None, alias="operatTime")
@@ -103,7 +103,7 @@ class ChatTemplateChangeEvent(SubscriptionEvent):
 
 
 class CoolAppEvent(SubscriptionEvent):
-    """酷应用安装与卸载事件。"""
+    """CoolApp installation or removal."""
 
     cool_app_code: str | None = Field(None, alias="coolAppCode")
     robot_code: str | None = Field(None, alias="robotCode")
@@ -124,23 +124,19 @@ class CoolAppUninstallEvent(CoolAppEvent):
 
 
 class SingleChatCoolAppEvent(CoolAppEvent):
-    """单聊酷应用安装与卸载事件。"""
+    """CoolApp installation or removal in a private chat."""
 
     single_chat_other_user_id: str | None = Field(None, alias="singleChatOtherUserId")
 
 
 class SingleChatCoolAppInstallEvent(SingleChatCoolAppEvent):
     EVENT_NAME: ClassVar[str] = "single_conversation_cool_app_install"
-    event_type: Literal["single_conversation_cool_app_install"] = (
-        "single_conversation_cool_app_install"
-    )
+    event_type: Literal["single_conversation_cool_app_install"] = "single_conversation_cool_app_install"
 
 
 class SingleChatCoolAppUninstallEvent(SingleChatCoolAppEvent):
     EVENT_NAME: ClassVar[str] = "single_conversation_cool_app_uninstall"
-    event_type: Literal["single_conversation_cool_app_uninstall"] = (
-        "single_conversation_cool_app_uninstall"
-    )
+    event_type: Literal["single_conversation_cool_app_uninstall"] = "single_conversation_cool_app_uninstall"
 
 
 class UserModifyOrgEvent(SubscriptionEvent):
@@ -197,9 +193,7 @@ class BpmsTaskChangeEvent(BpmsInstanceChangeEvent):
 
 class WorkflowInstanceChangeBroadcastEvent(SubscriptionEvent):
     EVENT_NAME: ClassVar[str] = "workflow_instance_change_broadcast"
-    event_type: Literal["workflow_instance_change_broadcast"] = (
-        "workflow_instance_change_broadcast"
-    )
+    event_type: Literal["workflow_instance_change_broadcast"] = "workflow_instance_change_broadcast"
 
     result: str | None = None
     process_instance_id: str | None = Field(None, alias="processInstanceId")
@@ -216,9 +210,7 @@ class WorkflowInstanceChangeBroadcastEvent(SubscriptionEvent):
 
 class WorkflowTaskChangeBroadcastEvent(WorkflowInstanceChangeBroadcastEvent):
     EVENT_NAME: ClassVar[str] = "workflow_task_change_broadcast"
-    event_type: Literal["workflow_task_change_broadcast"] = (
-        "workflow_task_change_broadcast"
-    )
+    event_type: Literal["workflow_task_change_broadcast"] = "workflow_task_change_broadcast"
 
     task_id: str | None = Field(None, alias="taskId")
     remark: str | None = None

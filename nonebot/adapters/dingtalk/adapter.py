@@ -1,4 +1,4 @@
-"""把每个已配置的钉钉机器人接入 NoneBot2 事件生命周期。"""
+"""Connect configured DingTalk bots to the NoneBot lifecycle."""
 
 from functools import partial
 from typing import Any
@@ -18,11 +18,11 @@ from .event import parse_event
 from .internal.endpoints import ENDPOINT_HANDLERS
 from .internal.protocol import FrameType, StreamFrame, StreamTopic
 from .internal.stream import StreamClient
-from .utils import DedupeRing, log
+from .utils import log
 
 
 class Adapter(BaseAdapter):
-    """钉钉 Stream 协议适配器。"""
+    """DingTalk Stream adapter."""
 
     @classmethod
     @override
@@ -32,9 +32,7 @@ class Adapter(BaseAdapter):
     @override
     def __init__(self, driver: Driver) -> None:
         super().__init__(driver)
-        if not isinstance(driver, HTTPClientMixin) or not isinstance(
-            driver, WebSocketClientMixin
-        ):
+        if not isinstance(driver, HTTPClientMixin) or not isinstance(driver, WebSocketClientMixin):
             raise TypeError(
                 "DingTalk Adapter requires HTTPClientMixin and WebSocketClientMixin "
                 "(e.g. DRIVER=~httpx+~websockets or DRIVER=~aiohttp)."
@@ -43,7 +41,7 @@ class Adapter(BaseAdapter):
         self.dingtalk_config = get_plugin_config(Config)
         self.on_ready(self._startup)
 
-    def _subscriptions(self) -> list[dict[str, str]]:
+    def _build_subscriptions(self) -> list[dict[str, str]]:
         return [
             {"type": FrameType.CALLBACK, "topic": StreamTopic.BOT_MESSAGE},
             {"type": FrameType.CALLBACK, "topic": StreamTopic.CARD_CALLBACK},
@@ -54,28 +52,25 @@ class Adapter(BaseAdapter):
         ]
 
     async def _startup(self) -> None:
-        for info in self.dingtalk_config.dingtalk_bots:
-            bot = Bot(self, info)
-            self.driver.task_group.start_soon(
-                self._run, bot, name=f"dingtalk:{bot.self_id}"
-            )
+        for bot_config in self.dingtalk_config.dingtalk_bots:
+            bot = Bot(self, bot_config)
+            self.driver.task_group.start_soon(self._run_stream_client, bot, name=f"dingtalk:{bot.self_id}")
 
-    async def _run(self, bot: Bot) -> None:
+    async def _run_stream_client(self, bot: Bot) -> None:
         client = StreamClient(
             http=self.driver,
             websocket=self.driver,
-            client_id=bot.info.client_id,
-            client_secret=bot.info.client_secret.get_secret_value(),
-            subscriptions=self._subscriptions(),
-            on_frame=partial(self._dispatch, bot),
+            client_id=bot.bot_config.client_id,
+            client_secret=bot.bot_config.client_secret.get_secret_value(),
+            subscriptions=self._build_subscriptions(),
+            on_frame=partial(self._dispatch_frame, bot),
             on_connect=partial(self.bot_connect, bot),
             on_disconnect=partial(self.bot_disconnect, bot),
             request_timeout=self.dingtalk_config.dingtalk_request_timeout,
-            seen=DedupeRing(),
         )
         await client.run()
 
-    async def _dispatch(self, bot: Bot, frame: StreamFrame) -> None:
+    async def _dispatch_frame(self, bot: Bot, frame: StreamFrame) -> None:
         try:
             event = parse_event(frame, bot.self_id)
         except ValueError as exc:

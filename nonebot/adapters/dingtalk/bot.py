@@ -1,23 +1,36 @@
-"""单个钉钉机器人的 NoneBot 侧门面。"""
+"""Typed DingTalk APIs and event replies."""
 
 from collections.abc import Sequence
 from pathlib import Path
 import time
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal
 from typing_extensions import override
 
 import anyio
 
 from nonebot.adapters import Bot as BaseBot
-from nonebot.adapters import Event, Message, MessageSegment, MessageTemplate
+from nonebot.adapters import Event, MessageTemplate
+from nonebot.adapters import Message as BaseMessage
+from nonebot.adapters import MessageSegment as BaseMessageSegment
 
-from .config import BotInfo
+from .config import BotConfig
 from .event import MessageEvent
+from .internal.endpoints._base import validate_proactive_target
 from .internal.endpoints.auth import fetch_access_token
 from .internal.endpoints.media import resolve_max_bytes
-from .internal.reply import reply_payload, send_outbound_media, send_template_card
-from .media import DEFAULT_CHUNK_SIZE, MediaType
-from .message import At, Attachment, Card, File, Image, Text
+from .internal.reply import build_reply_payload, send_outbound_media, send_template_card
+from .media import DEFAULT_CHUNK_SIZE, MediaType, read_upload_file
+from .message import (
+    ActionCard,
+    At,
+    Attachment,
+    File,
+    Image,
+    Message,
+    MessageSegment,
+    TemplateCard,
+    resolve_file_metadata,
+)
 
 if TYPE_CHECKING:
     from .adapter import Adapter
@@ -25,20 +38,10 @@ if TYPE_CHECKING:
 _TOKEN_SAFETY_MARGIN = 60.0
 
 
-def _validate_proactive_target(
-    group_id: str | None, user_ids: Sequence[str] | None
-) -> None:
-    if (group_id is None) == (user_ids is None):
-        raise ValueError("Specify exactly one of group_id or user_ids.")
-
-
 def _extract_download_code(target: str | Attachment, *, max_bytes: int = 0) -> str:
     if isinstance(target, Attachment):
         if max_bytes > 0 and target.size and target.size > max_bytes:
-            raise ValueError(
-                f"DingTalk file size ({target.size} bytes) exceeds "
-                f"max_bytes ({max_bytes})."
-            )
+            raise ValueError(f"DingTalk file size ({target.size} bytes) exceeds max_bytes ({max_bytes}).")
         code = target.download_code
     else:
         code = target
@@ -50,28 +53,24 @@ def _extract_download_code(target: str | Attachment, *, max_bytes: int = 0) -> s
 class Bot(BaseBot):
     adapter: "Adapter"
 
-    def __init__(self, adapter: "Adapter", config: BotInfo) -> None:
-        super().__init__(adapter, config.client_id)
-        self.info = config
+    def __init__(self, adapter: "Adapter", bot_config: BotConfig) -> None:
+        super().__init__(adapter, bot_config.client_id)
+        self.bot_config = bot_config
         self._token: str | None = None
         self._token_expires = 0.0
         self._token_lock = anyio.Lock()
 
-    async def access_token(self) -> str:
+    async def get_access_token(self) -> str:
         async with self._token_lock:
             if self._token is None or time.monotonic() >= self._token_expires:
                 token, expire_in = await fetch_access_token(
                     self.adapter,
                     self.self_id,
-                    self.info.client_secret.get_secret_value(),
+                    self.bot_config.client_secret.get_secret_value(),
                 )
                 self._token = token
-                self._token_expires = time.monotonic() + max(
-                    0, expire_in - _TOKEN_SAFETY_MARGIN
-                )
+                self._token_expires = time.monotonic() + max(0, expire_in - _TOKEN_SAFETY_MARGIN)
             return self._token
-
-    # ------------------------------------------------------------------ 主动发送
 
     async def send_group_message(
         self,
@@ -81,7 +80,7 @@ class Bot(BaseBot):
         *,
         cool_app_code: str | None = None,
     ) -> dict[str, Any]:
-        """向群会话主动发送机器人消息。"""
+        """Send a message to a group."""
         return await self.call_api(
             "send_message",
             group_id=group_id,
@@ -96,15 +95,15 @@ class Bot(BaseBot):
         msg_key: str,
         msg_param: dict[str, Any] | str,
     ) -> dict[str, Any]:
-        """向 1..20 个 staffId 主动发送单聊消息。"""
+        """Send a private message to 1–20 staff IDs."""
         return await self.call_api(
             "send_message",
-            user_ids=list(user_ids),
+            user_ids=user_ids,
             msg_key=msg_key,
             msg_param=msg_param,
         )
 
-    async def _send_template(
+    async def _send_proactive_message(
         self,
         msg_key: str,
         msg_param: dict[str, Any],
@@ -112,12 +111,8 @@ class Bot(BaseBot):
         group_id: str | None,
         user_ids: Sequence[str] | None,
     ) -> dict[str, Any]:
-        _validate_proactive_target(group_id, user_ids)
-        if group_id is not None:
-            return await self.send_group_message(group_id, msg_key, msg_param)
-        # 校验已保证 group_id 与 user_ids 恰好给定一个。
-        return await self.send_private_message(
-            cast("Sequence[str]", user_ids), msg_key, msg_param
+        return await self.call_api(
+            "send_message", group_id=group_id, user_ids=user_ids, msg_key=msg_key, msg_param=msg_param
         )
 
     async def send_link(
@@ -130,7 +125,7 @@ class Bot(BaseBot):
         group_id: str | None = None,
         user_ids: Sequence[str] | None = None,
     ) -> dict[str, Any]:
-        """主动发送链接消息。"""
+        """Send a link."""
         param: dict[str, Any] = {
             "text": text,
             "title": title,
@@ -138,9 +133,7 @@ class Bot(BaseBot):
         }
         if pic_url is not None:
             param["picUrl"] = pic_url
-        return await self._send_template(
-            "sampleLink", param, group_id=group_id, user_ids=user_ids
-        )
+        return await self._send_proactive_message("sampleLink", param, group_id=group_id, user_ids=user_ids)
 
     async def send_action_card(
         self,
@@ -153,34 +146,13 @@ class Bot(BaseBot):
         group_id: str | None = None,
         user_ids: Sequence[str] | None = None,
     ) -> dict[str, Any]:
-        """主动发送整体跳转或独立跳转的 actionCard 消息。"""
-        if (single_title is None) == (buttons is None):
-            raise ValueError(
-                "Specify exactly one of single_title/single_url or buttons."
-            )
-        if buttons is not None:
-            msg_key = "sampleActionCard2"
-            param: dict[str, Any] = {
-                "title": title,
-                "text": text,
-                "btnOrientation": "0",
-                "btns": [
-                    {"title": button_title, "actionURL": action_url}
-                    for button_title, action_url in buttons
-                ],
-            }
-        else:
-            if not single_url:
-                raise ValueError("single_title requires single_url.")
-            msg_key = "sampleActionCard"
-            param = {
-                "title": title,
-                "text": text,
-                "singleTitle": single_title,
-                "singleURL": single_url,
-            }
-        return await self._send_template(
-            msg_key, param, group_id=group_id, user_ids=user_ids
+        """Send an action card with a single link or independent buttons."""
+        card = ActionCard(title, text, single_title=single_title, single_url=single_url, buttons=buttons)
+        return await self._send_proactive_message(
+            "sampleActionCard2" if buttons else "sampleActionCard",
+            card.to_payload(),
+            group_id=group_id,
+            user_ids=user_ids,
         )
 
     async def send_audio(
@@ -192,9 +164,10 @@ class Bot(BaseBot):
         user_ids: Sequence[str] | None = None,
         filename: str | None = None,
     ) -> dict[str, Any]:
-        """主动发送语音消息。"""
-        media_id = await self._media_id(source, filename or "audio.mp3", "voice")
-        return await self._send_template(
+        """Send an audio clip."""
+        validate_proactive_target(group_id, user_ids)
+        media_id = await self._resolve_media_id(source, filename or "audio.mp3", "voice")
+        return await self._send_proactive_message(
             "sampleAudio",
             {"mediaId": media_id, "duration": str(duration)},
             group_id=group_id,
@@ -212,24 +185,19 @@ class Bot(BaseBot):
         user_ids: Sequence[str] | None = None,
         filename: str | None = None,
     ) -> dict[str, Any]:
-        """主动发送视频消息。"""
-        video_media_id = await self._media_id(
-            source, filename or f"video.{video_type}", "video"
-        )
+        """Send a video with an optional cover."""
+        validate_proactive_target(group_id, user_ids)
+        video_media_id = await self._resolve_media_id(source, filename or f"video.{video_type}", "video")
         param: dict[str, Any] = {
             "videoMediaId": video_media_id,
             "videoType": video_type,
             "duration": str(duration),
         }
         if cover is not None:
-            param["picMediaId"] = await self._media_id(cover, "cover.png", "image")
-        return await self._send_template(
-            "sampleVideo", param, group_id=group_id, user_ids=user_ids
-        )
+            param["picMediaId"] = await self._resolve_media_id(cover, "cover.png", "image")
+        return await self._send_proactive_message("sampleVideo", param, group_id=group_id, user_ids=user_ids)
 
-    # ------------------------------------------------------------ 查询与撤回
-
-    async def query_group_message_read(
+    async def query_group_message_read_status(
         self,
         open_conversation_id: str,
         process_query_key: str,
@@ -237,7 +205,7 @@ class Bot(BaseBot):
         max_results: int = 100,
         next_token: str | None = None,
     ) -> dict[str, Any]:
-        """查询群聊消息的已读状态。"""
+        """Query group message read status."""
         return await self.call_api(
             "query_group_read",
             open_conversation_id=open_conversation_id,
@@ -246,31 +214,25 @@ class Bot(BaseBot):
             next_token=next_token,
         )
 
-    async def query_private_message_read(
-        self, process_query_key: str
-    ) -> dict[str, Any]:
-        """查询单聊消息的已读状态（24 小时内有效）。"""
-        return await self.call_api(
-            "query_private_read", process_query_key=process_query_key
-        )
+    async def query_private_message_read_status(self, process_query_key: str) -> dict[str, Any]:
+        """Query private message read status within 24 hours."""
+        return await self.call_api("query_private_read", process_query_key=process_query_key)
 
     async def recall_group_messages(
         self, open_conversation_id: str, process_query_keys: Sequence[str]
     ) -> dict[str, Any]:
-        """撤回群聊消息（单次最多 20 条）。"""
+        """Recall up to 20 group messages."""
         return await self.call_api(
             "recall_group_messages",
             open_conversation_id=open_conversation_id,
-            process_query_keys=list(process_query_keys),
+            process_query_keys=process_query_keys,
         )
 
-    async def recall_private_messages(
-        self, process_query_keys: Sequence[str]
-    ) -> dict[str, Any]:
-        """撤回单聊消息（单次最多 20 条，24 小时内有效）。"""
+    async def recall_private_messages(self, process_query_keys: Sequence[str]) -> dict[str, Any]:
+        """Recall up to 20 private messages within 24 hours."""
         return await self.call_api(
             "recall_private_messages",
-            process_query_keys=list(process_query_keys),
+            process_query_keys=process_query_keys,
         )
 
     # --------------------------------------------------------------------- DING
@@ -283,44 +245,34 @@ class Bot(BaseBot):
         remind_type: Literal[1, 2, 3] = 1,
         call_voice: str | None = None,
     ) -> dict[str, Any]:
-        """发送 DING（应用内最多 200 人，短信/电话最多 20 人）。"""
+        """Send a DING to up to 200 app users or 20 phone recipients."""
         return await self.call_api(
             "send_ding",
             content=content,
-            receiver_user_ids=list(receiver_user_ids),
+            receiver_user_ids=receiver_user_ids,
             remind_type=remind_type,
             call_voice=call_voice,
         )
 
     async def recall_ding(self, open_ding_id: str) -> dict[str, Any]:
-        """撤回 DING（须使用发送时的同一 robotCode）。"""
+        """Recall a DING using the original robot code."""
         return await self.call_api("recall_ding", open_ding_id=open_ding_id)
 
-    # --------------------------------------------------------------- 机器人管理
-
     async def query_group_robots(self, open_conversation_id: str) -> dict[str, Any]:
-        """查询群内的机器人实例列表。"""
-        return await self.call_api(
-            "query_group_robots", open_conversation_id=open_conversation_id
-        )
+        """List robot instances in a group."""
+        return await self.call_api("query_group_robots", open_conversation_id=open_conversation_id)
 
-    async def set_robot_plugins(
-        self, plugin_info_list: Sequence[dict[str, Any]]
-    ) -> dict[str, Any]:
-        """设置机器人快捷入口。"""
-        return await self.call_api(
-            "set_plugins", plugin_info_list=list(plugin_info_list)
-        )
+    async def set_robot_plugins(self, plugin_info_list: Sequence[dict[str, Any]]) -> dict[str, Any]:
+        """Set robot shortcuts."""
+        return await self.call_api("set_plugins", plugin_info_list=list(plugin_info_list))
 
     async def query_robot_plugins(self) -> dict[str, Any]:
-        """查询机器人快捷入口。"""
+        """List robot shortcuts."""
         return await self.call_api("query_plugins")
 
     async def clear_robot_plugins(self) -> dict[str, Any]:
-        """清空机器人快捷入口。"""
+        """Clear robot shortcuts."""
         return await self.call_api("clear_plugins")
-
-    # --------------------------------------------------------------- 模板卡片
 
     async def create_template_card(
         self,
@@ -334,7 +286,7 @@ class Bot(BaseBot):
         im_robot_open_deliver_model: dict[str, Any] | None = None,
         user_id_type: Literal[1, 2] = 1,
     ) -> dict[str, Any]:
-        """创建并投放新版卡片平台的模板卡片实例（回调固定走 Stream）。"""
+        """Create and deliver a template card with Stream callbacks."""
         return await self.call_api(
             "create_template_card",
             card_template_id=card_template_id,
@@ -357,7 +309,7 @@ class Bot(BaseBot):
         card_update_options: dict[str, Any] | None = None,
         user_id_type: Literal[1, 2] | None = None,
     ) -> dict[str, Any]:
-        """更新模板卡片实例。"""
+        """Update a template card instance."""
         return await self.call_api(
             "update_template_card",
             out_track_id=out_track_id,
@@ -368,8 +320,6 @@ class Bot(BaseBot):
             user_id_type=user_id_type,
         )
 
-    # ------------------------------------------------------------------- 媒体
-
     async def upload_media(
         self,
         data: bytes | Path,
@@ -378,9 +328,9 @@ class Bot(BaseBot):
         media_type: MediaType = "file",
         content_type: str | None = None,
     ) -> str:
-        """上传文件/图片/语音/视频并返回 media_id。"""
+        """Upload a file, image, audio clip or video and return its media ID."""
         if isinstance(data, Path):
-            raw = await anyio.Path(data).read_bytes()
+            raw = await read_upload_file(data, media_type)
             resolved_name = filename or data.name
         elif isinstance(data, bytes):
             raw = data
@@ -395,9 +345,8 @@ class Bot(BaseBot):
             content_type=content_type,
         )
 
-    async def _media_id(
-        self, source: bytes | Path | str, filename: str, media_type: MediaType
-    ) -> str:
+    async def _resolve_media_id(self, source: bytes | Path | str, filename: str, media_type: MediaType) -> str:
+        """Return an existing reference or upload the media first."""
         if isinstance(source, str):
             return source
         return await self.upload_media(source, filename, media_type=media_type)
@@ -411,15 +360,11 @@ class Bot(BaseBot):
         filename: str | None = None,
         file_type: str | None = None,
     ) -> dict[str, Any]:
-        """主动发送文件（bytes、Path 或已有 media_id）。"""
-        _validate_proactive_target(group_id, user_ids)
-        if isinstance(source, Path):
-            resolved_name = filename or source.name
-        else:
-            resolved_name = filename or "file.bin"
-        resolved_type = file_type or Path(resolved_name).suffix.lstrip(".") or "bin"
-        media_id = await self._media_id(source, resolved_name, "file")
-        return await self._send_template(
+        """Send a file from bytes, a path or a media ID."""
+        validate_proactive_target(group_id, user_ids)
+        resolved_name, resolved_type = resolve_file_metadata(source, filename, file_type)
+        media_id = await self._resolve_media_id(source, resolved_name, "file")
+        return await self._send_proactive_message(
             "sampleFile",
             {
                 "mediaId": media_id,
@@ -438,25 +383,23 @@ class Bot(BaseBot):
         user_ids: Sequence[str] | None = None,
         filename: str | None = None,
     ) -> dict[str, Any]:
-        """主动发送图片（bytes、Path、URL 或已有 media_id）。"""
-        _validate_proactive_target(group_id, user_ids)
+        """Send an image from bytes, a path, a URL or a media ID."""
+        validate_proactive_target(group_id, user_ids)
         if isinstance(source, Path):
             resolved_name = filename or source.name
         else:
             resolved_name = filename or "image.png"
-        photo_url = await self._media_id(source, resolved_name, "image")
-        return await self._send_template(
+        photo_url = await self._resolve_media_id(source, resolved_name, "image")
+        return await self._send_proactive_message(
             "sampleImageMsg",
             {"photoURL": photo_url},
             group_id=group_id,
             user_ids=user_ids,
         )
 
-    async def get_file_url(self, target: str | Attachment) -> str:
-        """把 downloadCode（或附件段）换成临时 downloadUrl。"""
-        return await self.call_api(
-            "get_file_url", download_code=_extract_download_code(target)
-        )
+    async def get_file_download_url(self, target: str | Attachment) -> str:
+        """Exchange an attachment or download code for a temporary URL."""
+        return await self.call_api("get_file_download_url", download_code=_extract_download_code(target))
 
     async def download_file(
         self,
@@ -465,16 +408,16 @@ class Bot(BaseBot):
         max_bytes: int | None = None,
         chunk_size: int = DEFAULT_CHUNK_SIZE,
     ) -> bytes:
-        """流式下载消息附件到内存，max_bytes 双重保护。"""
-        effective_max = resolve_max_bytes(self.adapter, max_bytes)
+        """Download an attachment into memory with a size limit."""
+        max_download_bytes = resolve_max_bytes(max_bytes, self.adapter.dingtalk_config.dingtalk_max_download_bytes)
         return await self.call_api(
             "download_file",
-            download_code=_extract_download_code(target, max_bytes=effective_max),
-            max_bytes=effective_max,
+            download_code=_extract_download_code(target, max_bytes=max_download_bytes),
+            max_bytes=max_download_bytes,
             chunk_size=chunk_size,
         )
 
-    async def download_file_to(
+    async def download_file_to_path(
         self,
         target: str | Attachment,
         dest: Path | str,
@@ -483,9 +426,10 @@ class Bot(BaseBot):
         chunk_size: int = DEFAULT_CHUNK_SIZE,
         filename: str | None = None,
     ) -> int:
-        """流式下载消息附件直接落盘（O(1) 内存）。"""
+        """Stream an attachment to disk with bounded memory."""
+        max_bytes = resolve_max_bytes(max_bytes, 0)
         return await self.call_api(
-            "download_file_to",
+            "download_file_to_path",
             download_code=_extract_download_code(target, max_bytes=max_bytes),
             dest=Path(dest),
             max_bytes=max_bytes,
@@ -493,62 +437,48 @@ class Bot(BaseBot):
             filename=filename,
         )
 
-    # ------------------------------------------------------------------- 回复
-
     @override
     async def send(
         self,
         event: Event,
-        message: str | Message | MessageSegment | MessageTemplate,
+        message: str | BaseMessage | BaseMessageSegment | MessageTemplate,
         *,
         at_sender: bool = False,
         **kwargs: Any,
     ) -> Any:
-        """回复产生该事件的会话。"""
+        """Reply to the conversation that produced the event."""
         if kwargs:
             raise TypeError(f"Unsupported DingTalk send options: {', '.join(kwargs)}")
         if not isinstance(event, MessageEvent):
-            raise ValueError(
-                "This event has no session webhook or message reply target."
-            )
+            raise ValueError("This event has no session webhook or message reply target.")
         if event.self_id != self.self_id:
             raise ValueError("Event belongs to a different bot.")
         if isinstance(message, MessageTemplate):
             message = message.format()
-        if isinstance(message, MessageSegment):
-            message = message.get_message_class()(message)
-
-        if isinstance(message, Message):
-            if any(isinstance(seg, Card) for seg in message):
-                if len(message) != 1:
+        if not isinstance(message, (str, Message, MessageSegment)):
+            raise TypeError("Expected a DingTalk message, segment or string.")
+        parts = Message(message)
+        if at_sender and event.sender.staff_id:
+            parts.append(At(user_id=event.sender.staff_id))
+        for segment in parts:
+            if isinstance(segment, TemplateCard):
+                if len(parts) != 1:
                     raise ValueError("Send each card as a separate message.")
-                return await send_template_card(self, event, message[0])
-
-            outbound_media = [
-                seg
-                for seg in message
-                if isinstance(seg, (File, Image)) and seg.is_outbound
-            ]
-            if outbound_media:
-                if len(message) != 1:
+                return await send_template_card(self, event, segment)
+            if isinstance(segment, (File, Image)) and segment.is_outbound:
+                if len(parts) != 1:
                     raise ValueError("Send each file or image as a separate message.")
-                return await send_outbound_media(self, event, outbound_media[0])
-            parts: list[MessageSegment] = list(message)
-        else:
-            parts = [Text(str(message))]
+                return await send_outbound_media(self, event, segment)
 
         if not event.session_webhook:
             raise ValueError("This event has no session webhook for a reply.")
         if event.expires_at and event.expires_at <= time.time() * 1000:
             raise ValueError("The session webhook has expired.")
 
-        if at_sender and event.sender.staff_id:
-            parts.append(At(user_id=event.sender.staff_id))
-
         return await self.call_api(
             "send",
             webhook=event.session_webhook.get_secret_value(),
-            payload=reply_payload(parts),
+            payload=build_reply_payload(parts),
         )
 
 

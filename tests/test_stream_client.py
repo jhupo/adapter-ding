@@ -1,4 +1,4 @@
-"""StreamClient 与 Adapter 生命周期：ACK 时序、去重、订阅、重连。"""
+"""Tests for stream client."""
 
 import json
 
@@ -22,9 +22,7 @@ from nonebot.adapters.dingtalk.internal.protocol import (
 )
 
 
-def callback_frame(
-    message_id: str, data: object, *, topic: str = StreamTopic.BOT_MESSAGE
-) -> str:
+def callback_frame(message_id: str, data: object, *, topic: str = StreamTopic.BOT_MESSAGE) -> str:
     return json.dumps(
         {
             "specVersion": SPEC_VERSION,
@@ -71,9 +69,7 @@ def _acks(driver) -> list[dict]:
 
 
 @pytest.mark.anyio
-async def test_ping_echo_and_disconnect_reconnects_immediately(
-    driver_factory, monkeypatch
-) -> None:
+async def test_ping_echo_and_disconnect_reconnects_immediately(driver_factory, monkeypatch) -> None:
     ping = json.dumps(
         {
             "specVersion": SPEC_VERSION,
@@ -96,15 +92,9 @@ async def test_ping_echo_and_disconnect_reconnects_immediately(
         with anyio.fail_after(2):
             await driver.reconnected.wait()
 
-    # ping 原样回传 data；disconnect 不 ACK。
-    assert [(ack["headers"]["messageId"], ack["data"]) for ack in _acks(driver)] == [
-        ("f_ping", '{"opaque":"123"}')
-    ]
-    handshakes = [
-        request
-        for request in driver.http_requests
-        if request.url.path == "/v1.0/gateway/connections/open"
-    ]
+    # Echo ping data but do not acknowledge disconnects.
+    assert [(ack["headers"]["messageId"], ack["data"]) for ack in _acks(driver)] == [("f_ping", '{"opaque":"123"}')]
+    handshakes = [request for request in driver.http_requests if request.url.path == "/v1.0/gateway/connections/open"]
     assert len(handshakes) >= 2
     body = handshakes[0].json
     assert body["subscriptions"] == [
@@ -129,16 +119,12 @@ async def test_unknown_topic_is_acked_with_404(driver_factory, monkeypatch) -> N
         with anyio.fail_after(2):
             while not _acks(driver):
                 await anyio.lowlevel.checkpoint()
-    assert [(ack["code"], ack["headers"]["messageId"]) for ack in _acks(driver)] == [
-        (404, "u1")
-    ]
+    assert [(ack["code"], ack["headers"]["messageId"]) for ack in _acks(driver)] == [(404, "u1")]
     assert delivered == []
 
 
 @pytest.mark.anyio
-async def test_frames_are_acked_before_parsing_and_deduped(
-    driver_factory, monkeypatch
-) -> None:
+async def test_frames_are_acked_before_parsing_and_deduped(driver_factory, monkeypatch) -> None:
     driver = driver_factory(
         [
             [
@@ -165,7 +151,7 @@ async def test_frames_are_acked_before_parsing_and_deduped(
             while len(_acks(driver)) < 3:
                 await anyio.lowlevel.checkpoint()
 
-    # 非法 JSON 与非法 specVersion 直接丢弃（无 ACK）；数据解析失败仍先 ACK。
+    # Invalid envelopes get no ACK; invalid payloads are acknowledged before parsing.
     assert [ack["headers"]["messageId"] for ack in _acks(driver)] == [
         "bad-data",
         "first",
@@ -184,9 +170,7 @@ async def test_card_callback_acks_empty_object(driver_factory, monkeypatch) -> N
             "outTrackId": "track",
             "userId": "actor",
             "openSpaceId": "dtv1.card//IM_GROUP.team",
-            "content": json.dumps(
-                {"cardPrivateData": {"actionIds": ["go"], "params": {"n": 2}}}
-            ),
+            "content": json.dumps({"cardPrivateData": {"actionIds": ["go"], "params": {"n": 2}}}),
         },
         topic=StreamTopic.CARD_CALLBACK,
     )
@@ -219,9 +203,7 @@ async def test_card_callback_acks_empty_object(driver_factory, monkeypatch) -> N
 
 
 @pytest.mark.anyio
-async def test_event_subscriptions_use_glob_patterns(
-    driver_factory, monkeypatch
-) -> None:
+async def test_event_subscriptions_use_glob_patterns(driver_factory, monkeypatch) -> None:
     driver = driver_factory(
         [[event_frame("m1", "chat_add_member"), event_frame("m2", "user_add_org")]],
         config=NoneBotConfig(
@@ -260,9 +242,7 @@ async def test_event_subscriptions_use_glob_patterns(
         ({"DINGTALK_CLIENT_ID": "a", "DINGTALK_SECRET": "two"}, "Duplicate"),
     ],
 )
-async def test_startup_validates_all_bots_before_connecting(
-    driver_factory, second_bot, error
-) -> None:
+async def test_startup_validates_all_bots_before_connecting(driver_factory, second_bot, error) -> None:
     bots = [{"DINGTALK_CLIENT_ID": "a", "DINGTALK_SECRET": "one"}, second_bot]
     driver = driver_factory([], config=NoneBotConfig(dingtalk_bots=bots))
     with pytest.raises(ValueError, match=error):
@@ -271,9 +251,7 @@ async def test_startup_validates_all_bots_before_connecting(
 
 
 @pytest.mark.anyio
-async def test_two_bots_receive_the_same_message_id_independently(
-    driver_factory, monkeypatch
-) -> None:
+async def test_two_bots_receive_the_same_message_id_independently(driver_factory, monkeypatch) -> None:
     bots = [
         {"DINGTALK_CLIENT_ID": "a", "DINGTALK_SECRET": "test-a"},
         {"DINGTALK_CLIENT_ID": "b", "DINGTALK_SECRET": "test-b"},
@@ -294,15 +272,14 @@ async def test_two_bots_receive_the_same_message_id_independently(
         with anyio.fail_after(2):
             await done.wait()
     assert sorted(seen) == [("a", "a"), ("b", "b")]
-    assert {
-        (req.json["clientId"], req.json["clientSecret"]) for req in driver.http_requests
-    } == {("a", "test-a"), ("b", "test-b")}
+    assert {(req.json["clientId"], req.json["clientSecret"]) for req in driver.http_requests} == {
+        ("a", "test-a"),
+        ("b", "test-b"),
+    }
 
 
 @pytest.mark.anyio
-async def test_adapter_receives_after_driver_restart(
-    driver_factory, monkeypatch
-) -> None:
+async def test_adapter_receives_after_driver_restart(driver_factory, monkeypatch) -> None:
     raw = callback_frame("m", text_message("msg", "hi"))
     driver = driver_factory([[raw], [raw]])
     adapter = Adapter(driver)
@@ -321,3 +298,34 @@ async def test_adapter_receives_after_driver_restart(
         assert adapter.bots == {}
     assert [bot.self_id for bot in received_bots] == ["bot"] * 2
     assert received_bots[0] is not received_bots[1]
+
+
+@pytest.mark.anyio
+async def test_unexpected_decoder_failure_is_not_a_bad_frame(driver_factory, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from nonebot.adapters.dingtalk.internal import stream
+
+    driver = driver_factory([])
+    client = stream.StreamClient(
+        http=driver,
+        websocket=driver,
+        client_id="id",
+        client_secret="secret",
+        subscriptions=[],
+        on_frame=AsyncMock(),
+        local_ip="127.0.0.1",
+    )
+    ws = AsyncMock()
+    ws.receive.side_effect = ["{", "ok"]
+    original = stream.decode_frame
+
+    def decode(raw):
+        if raw == "ok":
+            raise RuntimeError("decoder bug")
+        return original(raw)
+
+    monkeypatch.setattr(stream, "decode_frame", decode)
+    with pytest.raises(RuntimeError, match="decoder bug"):
+        await client._receive_loop(ws)
+    assert ws.receive.await_count == 2

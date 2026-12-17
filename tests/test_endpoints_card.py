@@ -1,11 +1,11 @@
-"""模板卡片接口处理器：参数校验与投放回执。"""
+"""Tests for endpoints card."""
 
 from conftest import json_response
 import pytest
 
 from nonebot.adapters.dingtalk.exception import (
     CardDeliveryError,
-    StreamProtocolError,
+    DingTalkProtocolError,
 )
 
 DELIVER_OK = {
@@ -53,19 +53,13 @@ async def test_create_template_card_validates_open_space_and_models(
     with pytest.raises(ValueError, match="Invalid open_space_id space"):
         await bot.create_template_card("tpl", "track", "dtv1.card//IM_GROUP")
     with pytest.raises(ValueError, match="requires an IM_GROUP"):
-        await bot.create_template_card(
-            "tpl", "track", "dtv1.card//IM_ROBOT.u1", im_group_open_deliver_model={}
-        )
+        await bot.create_template_card("tpl", "track", "dtv1.card//IM_ROBOT.u1", im_group_open_deliver_model={})
     with pytest.raises(ValueError, match="requires an IM_ROBOT or IM_SINGLE"):
-        await bot.create_template_card(
-            "tpl", "track", "dtv1.card//IM_GROUP.c", im_robot_open_deliver_model={}
-        )
+        await bot.create_template_card("tpl", "track", "dtv1.card//IM_GROUP.c", im_robot_open_deliver_model={})
     with pytest.raises(ValueError, match="card_template_id"):
         await bot.create_template_card("", "track", "dtv1.card//IM_GROUP.c")
     with pytest.raises(ValueError, match="exceeds"):
-        await bot.create_template_card(
-            "tpl", "track", "dtv1.card//IM_GROUP.c", card_data={"k": "x" * 300000}
-        )
+        await bot.create_template_card("tpl", "track", "dtv1.card//IM_GROUP.c", card_data={"k": "x" * 300000})
     assert calls == []
 
 
@@ -103,12 +97,10 @@ async def test_create_template_card_reports_delivery_failures(api_factory) -> No
     )
     with pytest.raises(CardDeliveryError) as exc_info:
         await bot.create_template_card("tpl", "track", "dtv1.card//IM_GROUP.c")
-    assert exc_info.value.failures == [
-        {"success": False, "errorCode": "space.not.exist"}
-    ]
+    assert exc_info.value.failures == [{"success": False, "errorCode": "space.not.exist"}]
 
     _adapter, bot, _calls, _queue = api_factory([json_response(body={"success": True})])
-    with pytest.raises(StreamProtocolError, match="deliverResults"):
+    with pytest.raises(DingTalkProtocolError, match="deliverResults"):
         await bot.create_template_card("tpl", "track", "dtv1.card//IM_GROUP.c")
 
 
@@ -134,8 +126,6 @@ async def test_update_template_card_uses_put(api_factory) -> None:
         "userIdType": 1,
     }
 
-    _adapter, bot, _calls, _queue = api_factory(
-        [json_response(body={"success": False})]
-    )
-    with pytest.raises(StreamProtocolError, match="did not confirm"):
+    _adapter, bot, _calls, _queue = api_factory([json_response(body={"success": False})])
+    with pytest.raises(DingTalkProtocolError, match="did not confirm"):
         await bot.update_template_card("track", {"title": "x"})

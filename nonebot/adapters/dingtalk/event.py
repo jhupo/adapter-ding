@@ -1,4 +1,4 @@
-"""由钉钉 Stream 回调构造的 NoneBot 事件。"""
+"""Convert Stream callbacks into NoneBot events."""
 
 from typing import Any, ClassVar
 
@@ -9,7 +9,7 @@ from nonebot.adapters import Event as BaseEvent
 from .internal.protocol import FrameType, StreamFrame, StreamTopic
 from .message import Message
 from .models.card import CardPrivateData, TemplateCardCallback
-from .models.robot import Conversation, RobotCallback, Sender
+from .models.robot import Conversation, RobotMessageCallback, Sender
 
 
 class Event(BaseEvent):
@@ -57,9 +57,7 @@ class ConversationEvent(Event):
         return f"{self.conversation.kind}_{self.conversation.id}_{self.get_user_id()}"
 
     def get_event_description(self) -> str:
-        return (
-            f"{self.get_event_name()} from {self.sender.id} in {self.conversation.id}"
-        )
+        return f"{self.get_event_name()} from {self.sender.id} in {self.conversation.id}"
 
 
 class MessageEvent(ConversationEvent):
@@ -88,11 +86,11 @@ class MessageEvent(ConversationEvent):
 
 
 class PrivateMessageEvent(MessageEvent):
-    """发给机器人的单聊消息。"""
+    """A private message to the bot."""
 
 
 class GroupMessageEvent(MessageEvent):
-    """群会话中的消息。"""
+    """A group message."""
 
 
 class NoticeEvent(Event):
@@ -111,7 +109,7 @@ class SubscriptionEvent(NoticeEvent):
 
 
 class CardCallbackEvent(ConversationEvent, NoticeEvent):
-    """模板卡片的按钮点击或表单提交回调。"""
+    """A template card button click or form submission."""
 
     EVENT_NAME: ClassVar[str] = "notice.card_callback"
 
@@ -125,26 +123,21 @@ class CardCallbackEvent(ConversationEvent, NoticeEvent):
         return True
 
 
-def _message_event(frame: StreamFrame, self_id: str) -> MessageEvent:
-    raw = RobotCallback.model_validate(frame.data)
+def _parse_message_event(frame: StreamFrame, self_id: str) -> MessageEvent:
+    raw = RobotMessageCallback.model_validate(frame.data)
     kind, cls = {
         "1": ("private", PrivateMessageEvent),
         "2": ("group", GroupMessageEvent),
     }.get(raw.conversation_type, ("unknown", MessageEvent))
     return cls(
         self_id=self_id,
-        sender=raw.sender(),
-        conversation=Conversation(
-            kind=kind, id=raw.conversation_id, name=raw.conversation_title
-        ),
+        sender=raw.to_sender(),
+        conversation=Conversation(kind=kind, id=raw.conversation_id, name=raw.conversation_title),
         msg_id=raw.msg_id,
         msgtype=raw.msgtype,
         message=Message.from_callback(raw),
         mentioned=raw.mentioned
-        or bool(
-            raw.chatbot_user_id
-            and any(user.id == raw.chatbot_user_id for user in raw.mentions)
-        ),
+        or bool(raw.chatbot_user_id and any(user.id == raw.chatbot_user_id for user in raw.mentions)),
         session_webhook=raw.webhook,
         expires_at=raw.expires_at,
         create_at=raw.create_at,
@@ -155,13 +148,13 @@ def _message_event(frame: StreamFrame, self_id: str) -> MessageEvent:
     )
 
 
-def _card_callback_event(frame: StreamFrame, self_id: str) -> CardCallbackEvent:
+def _parse_card_callback_event(frame: StreamFrame, self_id: str) -> CardCallbackEvent:
     card = TemplateCardCallback.model_validate(frame.data)
     private = CardPrivateData.model_validate(card.content.get("cardPrivateData", {}))
     return CardCallbackEvent(
         self_id=self_id,
         sender=Sender(id=card.user_id),
-        conversation=card.conversation(),
+        conversation=card.to_conversation(),
         out_track_id=card.out_track_id,
         corp_id=card.corp_id,
         action_ids=private.action_ids,
@@ -170,15 +163,15 @@ def _card_callback_event(frame: StreamFrame, self_id: str) -> CardCallbackEvent:
     )
 
 
-def _subscription_event(frame: StreamFrame, self_id: str) -> SubscriptionEvent:
+def _parse_subscription_event(frame: StreamFrame, self_id: str) -> SubscriptionEvent:
     from .events import SUBSCRIPTION_EVENTS
 
     headers = frame.headers
-    # 只认 headers.eventType，不读事件体里的冗余字段。
+    # Route by header event type only.
     event_type = headers.event_type or ""
     cls = SUBSCRIPTION_EVENTS.get(event_type, SubscriptionEvent)
     data = frame.data or {}
-    # data 键按别名填充类型化字段；基类字段在最后覆盖同名数据键。
+    # Envelope fields take precedence over business data.
     payload: dict[str, Any] = {
         **data,
         "self_id": self_id,
@@ -193,11 +186,11 @@ def _subscription_event(frame: StreamFrame, self_id: str) -> SubscriptionEvent:
 
 def parse_event(frame: StreamFrame, self_id: str) -> Event | None:
     if frame.type == FrameType.EVENT:
-        return _subscription_event(frame, self_id)
+        return _parse_subscription_event(frame, self_id)
     if frame.type != FrameType.CALLBACK:
         return None
     if frame.topic == StreamTopic.BOT_MESSAGE:
-        return _message_event(frame, self_id)
+        return _parse_message_event(frame, self_id)
     if frame.topic == StreamTopic.CARD_CALLBACK:
-        return _card_callback_event(frame, self_id)
+        return _parse_card_callback_event(frame, self_id)
     return None

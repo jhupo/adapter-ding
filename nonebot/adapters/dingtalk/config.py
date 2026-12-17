@@ -3,7 +3,7 @@
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
 
-class BotInfo(BaseModel):
+class BotConfig(BaseModel):
     """Validated credentials for a Stream connection."""
 
     model_config = ConfigDict(hide_input_in_errors=True, populate_by_name=True)
@@ -16,7 +16,7 @@ class Config(BaseModel):
     """DingTalk fields advertised in plugin metadata."""
 
     model_config = ConfigDict(populate_by_name=True, hide_input_in_errors=True)
-    dingtalk_bots: list[BotInfo] = Field(default_factory=list)
+    dingtalk_bots: list[BotConfig] = Field(default_factory=list)
     dingtalk_max_download_bytes: int = Field(default=50 * 1024 * 1024, ge=0)
     dingtalk_event_subscriptions: list[str] = Field(
         default_factory=lambda: ["*"],
@@ -26,7 +26,7 @@ class Config(BaseModel):
 
     @field_validator("dingtalk_bots")
     @classmethod
-    def unique_bots(cls, bots: list[BotInfo]) -> list[BotInfo]:
+    def unique_bots(cls, bots: list[BotConfig]) -> list[BotConfig]:
         if len({bot.client_id for bot in bots}) != len(bots):
             raise ValueError("Duplicate DINGTALK_CLIENT_ID in DINGTALK_BOTS.")
         return bots

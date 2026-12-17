@@ -1,4 +1,4 @@
-"""订阅事件：注册表路由、类型化字段与回退行为。"""
+"""Tests for events."""
 
 import json
 
@@ -23,7 +23,7 @@ from nonebot.adapters.dingtalk.internal.protocol import (
     SPEC_VERSION,
     FrameType,
     StreamTopic,
-    decode,
+    decode_frame,
 )
 
 
@@ -34,7 +34,7 @@ def _frame(
     *,
     topic: str | None = None,
 ) -> object:
-    return decode(
+    return decode_frame(
         json.dumps(
             {
                 "specVersion": SPEC_VERSION,
@@ -179,9 +179,7 @@ def test_get_type_is_cheap_for_every_event_class() -> None:
 
 
 def test_unknown_frame_types_and_topics_return_none() -> None:
-    assert (
-        parse_event(_frame("SYSTEM", {"topic": StreamTopic.PING}, "{}"), "bot") is None
-    )
+    assert parse_event(_frame("SYSTEM", {"topic": StreamTopic.PING}, "{}"), "bot") is None
     assert (
         parse_event(
             _frame(FrameType.CALLBACK, {"messageId": "m"}, "{}", topic="/v1.0/unknown"),
@@ -224,3 +222,14 @@ def test_card_callback_event_is_notice_and_tome() -> None:
     assert event.is_tome() is True
     assert event.get_user_id() == "u1"
     assert event.conversation.kind == "unknown"
+
+
+@pytest.mark.parametrize(
+    "content", ["{", "[]", {"cardPrivateData": {"params": "not json"}}, {"cardPrivateData": {"params": []}}]
+)
+def test_malformed_card_data_is_not_silently_replaced(content):
+    from pydantic import ValidationError
+
+    frame = _frame(FrameType.CALLBACK, {}, {"outTrackId": "track", "content": content}, topic=StreamTopic.CARD_CALLBACK)
+    with pytest.raises(ValidationError):
+        parse_event(frame, "bot")

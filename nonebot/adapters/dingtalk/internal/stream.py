@@ -1,7 +1,4 @@
-"""钉钉 Stream 长连接：握手、建连、心跳、重连、帧循环、ACK 时序与去重。
-
-本模块不认识 NoneBot 事件，只处理 `StreamFrame`。
-"""
+"""Manage a single Stream connection, acknowledgments and reconnects."""
 
 from collections.abc import Awaitable, Callable, Sequence
 from fnmatch import fnmatch
@@ -18,17 +15,17 @@ from nonebot.drivers import (
 )
 from nonebot.exception import WebSocketClosed
 
-from nonebot.adapters.dingtalk.exception import NetworkFailure
-from nonebot.adapters.dingtalk.utils import DedupeRing, log
+from nonebot.adapters.dingtalk.exception import DingTalkProtocolError, NetworkFailure
+from nonebot.adapters.dingtalk.utils import DeduplicationCache, log
 
 from .protocol import (
     OPEN_CONNECTION_PATH,
     FrameType,
     StreamFrame,
     StreamTopic,
-    connection_url,
-    decode,
-    handshake,
+    build_handshake_payload,
+    decode_frame,
+    parse_connection_url,
 )
 
 FrameHandler = Callable[[StreamFrame], Awaitable[None]]
@@ -38,7 +35,7 @@ _MAX_RECONNECT_DELAY = 30.0
 
 
 def _detect_local_ip() -> str | None:
-    """探测本机出口 IP（不发送任何数据包），失败时返回 None。"""
+    """Detect the outbound local IP without transmitting packets."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         sock.connect(("223.5.5.5", 80))
@@ -50,7 +47,7 @@ def _detect_local_ip() -> str | None:
 
 
 class StreamClient:
-    """单个机器人的 Stream 连接。"""
+    """A Stream connection for one bot."""
 
     def __init__(
         self,
@@ -65,7 +62,7 @@ class StreamClient:
         on_disconnect: Callable[[], None] | None = None,
         local_ip: str | None = None,
         request_timeout: float = 30.0,
-        seen: DedupeRing | None = None,
+        seen: DeduplicationCache | None = None,
     ) -> None:
         self._http = http
         self._websocket = websocket
@@ -77,27 +74,25 @@ class StreamClient:
         self._on_disconnect = on_disconnect
         self._local_ip = local_ip or _detect_local_ip()
         self._request_timeout = request_timeout
-        self._seen = seen if seen is not None else DedupeRing()
+        self._seen = seen if seen is not None else DeduplicationCache()
 
     async def run(self) -> None:
-        """握手 → 建连 → 收帧；断线后按退避重连，SYSTEM disconnect 立即重连。"""
+        """Reconnect immediately on system disconnect and back off after failures."""
         delay = 1.0
         while True:
             try:
-                url = await self._open()
+                url = await self._request_connection_url()
                 timeout = Timeout(total=None, connect=self._request_timeout, close=10)
-                async with self._websocket.websocket(
-                    Request("GET", url, timeout=timeout)
-                ) as ws:
+                async with self._websocket.websocket(Request("GET", url, timeout=timeout)) as ws:
                     if self._on_connect is not None:
                         self._on_connect()
                     try:
                         delay = 1.0
-                        await self._receive(ws)
+                        await self._receive_loop(ws)
                     finally:
                         if self._on_disconnect is not None:
                             self._on_disconnect()
-                # SYSTEM disconnect：ticket 一次性且有效期 90s，必须重新握手。
+                # Tickets are single-use. Reconnect with a fresh handshake.
                 continue
             except WebSocketClosed as exc:
                 log("WARNING", f"Stream closed for {self._client_id} (code={exc.code})")
@@ -106,17 +101,18 @@ class StreamClient:
             except Exception as exc:
                 log(
                     "WARNING",
-                    f"Stream error for {self._client_id}: {type(exc).__name__}: {exc}",
+                    f"Stream error for {self._client_id}",
+                    exception=exc,
                 )
             await anyio.sleep(delay + secrets.randbelow(500) / 1000)
             delay = min(delay * 2, _MAX_RECONNECT_DELAY)
 
-    async def _open(self) -> str:
+    async def _request_connection_url(self) -> str:
         response = await self._http.request(
             Request(
                 "POST",
                 f"{_API_BASE}{OPEN_CONNECTION_PATH}",
-                json=handshake(
+                json=build_handshake_payload(
                     self._client_id,
                     self._client_secret,
                     self._subscriptions,
@@ -127,21 +123,21 @@ class StreamClient:
         )
         if response.status_code != 200:
             raise NetworkFailure.from_response(OPEN_CONNECTION_PATH, response)
-        return connection_url(response.content or b"")
+        return parse_connection_url(response.content or b"")
 
-    async def _receive(self, ws: WebSocket) -> None:
+    async def _receive_loop(self, ws: WebSocket) -> None:
         while True:
             raw = await ws.receive()
             try:
-                frame = decode(raw)
-            except Exception as exc:
+                frame = decode_frame(raw)
+            except DingTalkProtocolError as exc:
                 log("WARNING", f"Discarded malformed Stream frame: {exc}")
                 continue
 
             if frame.type == FrameType.SYSTEM:
                 if frame.topic == StreamTopic.PING:
                     if frame.message_id:
-                        await ws.send_text(frame.ack())
+                        await ws.send_text(frame.build_ack())
                 elif frame.topic == StreamTopic.DISCONNECT:
                     return
                 continue
@@ -153,15 +149,15 @@ class StreamClient:
             if not self._is_subscribed(frame):
                 log("WARNING", f"Unsubscribed Stream topic {frame.topic!r}.")
                 if frame.message_id:
-                    await ws.send_text(frame.ack(code=404))
+                    await ws.send_text(frame.build_ack(code=404))
                 continue
 
-            # Stream 超时 3s、卡片回调 2s：先 ACK，再去重与分发。
+            # Acknowledge before deduplication and dispatch (2s for cards, 3s otherwise).
             if frame.message_id:
-                await ws.send_text(frame.ack())
+                await ws.send_text(frame.build_ack())
 
             key = frame.dedupe_key
-            if key is not None and self._seen.seen_or_record(key):
+            if key is not None and self._seen.check_and_record(key):
                 continue
             await self._on_frame(frame)
 
@@ -171,9 +167,7 @@ class StreamClient:
                 continue
             pattern = item.get("topic", "")
             if frame.type == FrameType.EVENT:
-                if fnmatch(frame.topic, pattern) or fnmatch(
-                    frame.headers.event_type or "", pattern
-                ):
+                if fnmatch(frame.topic, pattern) or fnmatch(frame.headers.event_type or "", pattern):
                     return True
             elif frame.topic == pattern:
                 return True

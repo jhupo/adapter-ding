@@ -1,4 +1,4 @@
-"""入站机器人回调与暴露给插件的会话参与者。"""
+"""Incoming robot messages and conversation participants."""
 
 from typing import Any, Literal
 
@@ -28,7 +28,7 @@ class Mention(BaseModel):
     union_id: str | None = Field(None, alias="unionId")
 
 
-class RobotCallback(BaseModel):
+class RobotMessageCallback(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True)
     msg_id: str = Field("", alias="msgId")
     msgtype: str = "unknown"
@@ -57,10 +57,10 @@ class RobotCallback(BaseModel):
 
     @property
     def is_overflow(self) -> bool:
-        """调用量超量时钉钉只推送 errorCode 20001，不含消息内容。"""
+        """An over-quota callback contains error code 20001 instead of message content."""
         return self.error_code == OVERFLOW_ERROR_CODE
 
-    def sender(self) -> Sender:
+    def to_sender(self) -> Sender:
         identity = None
         if self.sender_corp and self.bot_corp:
             identity = "internal" if self.sender_corp == self.bot_corp else "external"

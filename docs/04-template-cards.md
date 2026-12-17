@@ -19,7 +19,7 @@
 
 ## 在会话中发送
 
-`bot.send()` 遇到单个 `Card` 段时自动创建投放：群聊使用 `dtv1.card//IM_GROUP.{conversation.id}` + `imGroupOpenDeliverModel`，私聊使用 `dtv1.card//IM_ROBOT.{sender.staff_id}` + `imRobotOpenDeliverModel`，`robotCode` 取当前机器人。卡片必须单独发送，与其他段混用会抛错。
+`bot.send()` 遇到单个 `TemplateCard` 段时自动创建投放：群聊使用 `dtv1.card//IM_GROUP.{conversation.id}` + `imGroupOpenDeliverModel`，私聊使用 `dtv1.card//IM_ROBOT.{sender.staff_id}` + `imRobotOpenDeliverModel`，`robotCode` 取当前机器人。卡片必须单独发送，与其他段混用会抛错。
 
 ```python
 from uuid import uuid4
@@ -27,7 +27,7 @@ from uuid import uuid4
 from nonebot.adapters.dingtalk import MessageSegment
 
 await matcher.send(
-    MessageSegment.card(
+    MessageSegment.template_card(
         "卡片模板 ID",
         uuid4().hex,
         card_data={"title": "维护通知", "detail": "周三 20:00 更新"},
@@ -48,6 +48,8 @@ await bot.create_template_card(
 ```
 
 ## 回调
+
+缺失的 `content` 和 `params` 默认为空对象；显式传入时必须是对象或可解码为对象的 JSON 字符串。损坏的回调记录为解析失败，不再派发空参数事件。
 
 按钮点击与表单提交经 Stream topic `/v1.0/card/instances/callback` 回到 `CardCallbackEvent`：
 

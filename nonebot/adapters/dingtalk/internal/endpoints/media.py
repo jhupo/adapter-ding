@@ -1,17 +1,10 @@
-"""媒体上传与下载接口处理器。"""
+"""Media upload and download endpoints."""
 
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from nonebot.adapters.dingtalk.exception import ReplyRejected
-from nonebot.adapters.dingtalk.media import (
-    DEFAULT_CHUNK_SIZE,
-    TOKEN_EXPIRED_ERRCODES,
-    download_bytes,
-    download_to_path,
-    get_file_download_url,
-    upload_media,
-)
+from nonebot.adapters.dingtalk import media
+from nonebot.adapters.dingtalk.exception import LegacyApiRejected
 
 from .auth import fetch_legacy_token
 
@@ -20,23 +13,16 @@ if TYPE_CHECKING:
     from nonebot.adapters.dingtalk.bot import Bot
 
 
-async def _resolve_url(adapter: "Adapter", bot: "Bot", download_code: str) -> str:
-    return await get_file_download_url(
-        adapter, bot.self_id, await bot.access_token(), download_code
-    )
+def resolve_max_bytes(max_bytes: int | None, default_limit: int) -> int:
+    """Use the configured limit unless the caller supplied one."""
+    limit = default_limit if max_bytes is None else max_bytes
+    if type(limit) is not int or limit < 0:
+        raise ValueError("max_bytes must be a non-negative integer.")
+    return limit
 
 
-def resolve_max_bytes(adapter: "Adapter", max_bytes: int | None) -> int:
-    """未显式指定下载上限时回退到配置项 dingtalk_max_download_bytes。"""
-    if max_bytes is not None:
-        return max_bytes
-    return adapter.dingtalk_config.dingtalk_max_download_bytes
-
-
-async def _upload(
-    adapter: "Adapter", bot: "Bot", data: dict[str, Any], token: str
-) -> str:
-    return await upload_media(
+async def _upload(adapter: "Adapter", data: dict[str, Any], token: str) -> str:
+    return await media.upload_media(
         adapter,
         token,
         data["data"],
@@ -48,41 +34,36 @@ async def _upload(
 
 async def upload(adapter: "Adapter", bot: "Bot", data: dict[str, Any]) -> Any:
     try:
-        return await _upload(adapter, bot, data, await bot.access_token())
-    except ReplyRejected as exc:
-        if exc.code not in TOKEN_EXPIRED_ERRCODES:
+        return await _upload(adapter, data, await bot.get_access_token())
+    except LegacyApiRejected as exc:
+        if exc.code not in media.TOKEN_EXPIRED_ERRCODES:
             raise
-    # oapi 旧网关可能不认新网关 token，用 gettoken 回退重试一次。
-    legacy_token, _ = await fetch_legacy_token(
-        adapter, bot.self_id, bot.info.client_secret.get_secret_value()
-    )
-    return await _upload(adapter, bot, data, legacy_token)
+    # Retry once with a legacy token if the upload gateway rejects the current one.
+    legacy_token, _ = await fetch_legacy_token(adapter, bot.self_id, bot.bot_config.client_secret.get_secret_value())
+    return await _upload(adapter, data, legacy_token)
 
 
-async def file_url(adapter: "Adapter", bot: "Bot", data: dict[str, Any]) -> Any:
-    return await _resolve_url(adapter, bot, data["download_code"])
+async def get_file_url(adapter: "Adapter", bot: "Bot", data: dict[str, Any]) -> Any:
+    return await media.get_file_download_url(adapter, bot.self_id, await bot.get_access_token(), data["download_code"])
 
 
-async def download(adapter: "Adapter", bot: "Bot", data: dict[str, Any]) -> Any:
-    url = await _resolve_url(adapter, bot, data["download_code"])
-    requested = data.get("max_bytes")
-    return await download_bytes(
-        adapter,
-        url,
-        max_bytes=resolve_max_bytes(
-            adapter, None if requested is None else int(requested)
-        ),
-        chunk_size=int(data.get("chunk_size", DEFAULT_CHUNK_SIZE)),
-    )
+def _download_limits(data: dict[str, Any], default_limit: int) -> tuple[int, int]:
+    limit = resolve_max_bytes(data.get("max_bytes"), default_limit)
+    chunk_size = data.get("chunk_size", media.DEFAULT_CHUNK_SIZE)
+    if type(chunk_size) is not int or chunk_size <= 0:
+        raise ValueError("chunk_size must be a positive integer.")
+    return limit, chunk_size
 
 
-async def download_to(adapter: "Adapter", bot: "Bot", data: dict[str, Any]) -> Any:
-    url = await _resolve_url(adapter, bot, data["download_code"])
-    return await download_to_path(
-        adapter,
-        url,
-        Path(data["dest"]),
-        max_bytes=int(data.get("max_bytes") or 0),
-        chunk_size=int(data.get("chunk_size", DEFAULT_CHUNK_SIZE)),
-        filename=data.get("filename"),
+async def download_bytes(adapter: "Adapter", bot: "Bot", data: dict[str, Any]) -> bytes:
+    limit, chunk_size = _download_limits(data, adapter.dingtalk_config.dingtalk_max_download_bytes)
+    url = await get_file_url(adapter, bot, data)
+    return await media.download_bytes(adapter, url, max_bytes=limit, chunk_size=chunk_size)
+
+
+async def download_to_path(adapter: "Adapter", bot: "Bot", data: dict[str, Any]) -> int:
+    limit, chunk_size = _download_limits(data, 0)
+    url = await get_file_url(adapter, bot, data)
+    return await media.download_to_path(
+        adapter, url, Path(data["dest"]), max_bytes=limit, chunk_size=chunk_size, filename=data.get("filename")
     )

@@ -1,4 +1,4 @@
-"""钉钉消息序列与全部消息段。"""
+"""DingTalk messages and segments."""
 
 from collections.abc import Iterable, Sequence
 from pathlib import Path
@@ -8,9 +8,14 @@ from typing import Any, ClassVar, Literal
 from nonebot.adapters import Message as BaseMessage
 from nonebot.adapters import MessageSegment as BaseMessageSegment
 
-from .models.robot import RobotCallback
+from .models.robot import RobotMessageCallback
 
 _BOT_MENTION_PREFIX = re.compile(r"^\s*@机器人\s*")
+
+
+def resolve_file_metadata(source: bytes | Path | str, filename: str | None, file_type: str | None) -> tuple[str, str]:
+    name = filename or (source.name if isinstance(source, Path) else "file.bin")
+    return name, file_type or Path(name).suffix.lstrip(".") or "bin"
 
 
 class MessageSegment(BaseMessageSegment["Message"]):
@@ -43,8 +48,8 @@ class MessageSegment(BaseMessageSegment["Message"]):
         if isinstance(self, At):
             if self.data.get("is_all"):
                 return "@all"
-            uid = self.data.get("user_id")
-            return f"@{uid}" if uid else "@"
+            user_id = self.data.get("user_id")
+            return f"@{user_id}" if user_id else "@"
         return f"[{self.type}]"
 
     @staticmethod
@@ -60,14 +65,14 @@ class MessageSegment(BaseMessageSegment["Message"]):
         return At(user_id=user_id, is_all=is_all)
 
     @staticmethod
-    def card(
+    def template_card(
         card_template_id: str,
         out_track_id: str,
         *,
         card_data: dict[str, Any] | None = None,
         private_data: dict[str, Any] | None = None,
-    ) -> "Card":
-        return Card(
+    ) -> "TemplateCard":
+        return TemplateCard(
             card_template_id,
             out_track_id,
             card_data=card_data,
@@ -118,17 +123,12 @@ class MessageSegment(BaseMessageSegment["Message"]):
         name: str | None = None,
         file_type: str | None = None,
     ) -> "File":
+        filename, file_type = resolve_file_metadata(source, name, file_type)
         if isinstance(source, Path):
-            resolved_name = name or source.name
-            resolved_type = file_type or source.suffix.lstrip(".") or "bin"
-            return File(path=str(source), name=resolved_name, file_type=resolved_type)
+            return File(path=str(source), name=filename, file_type=file_type)
         if isinstance(source, bytes):
-            resolved_name = name or "file.bin"
-            resolved_type = file_type or Path(resolved_name).suffix.lstrip(".") or "bin"
-            return File(content=source, name=resolved_name, file_type=resolved_type)
-        resolved_name = name or "file.bin"
-        resolved_type = file_type or Path(resolved_name).suffix.lstrip(".") or "bin"
-        return File(media_id=source, name=resolved_name, file_type=resolved_type)
+            return File(content=source, name=filename, file_type=file_type)
+        return File(media_id=source, name=filename, file_type=file_type)
 
     @staticmethod
     def image(
@@ -153,7 +153,7 @@ class Text(MessageSegment):
 
 
 class Markdown(MessageSegment):
-    """钉钉 Markdown 回复段。"""
+    """A Markdown reply."""
 
     kind = "markdown"
 
@@ -164,7 +164,7 @@ class Markdown(MessageSegment):
 
 
 class At(MessageSegment):
-    """钉钉 @ 段：staffId 或 @所有人。"""
+    """Mention a staff member or everyone."""
 
     kind = "at"
 
@@ -177,8 +177,8 @@ class At(MessageSegment):
         )
 
 
-class Card(MessageSegment):
-    """新版卡片平台的模板卡片（回调固定走 Stream）。"""
+class TemplateCard(MessageSegment):
+    """A template card with Stream callbacks."""
 
     kind = "card"
 
@@ -191,9 +191,9 @@ class Card(MessageSegment):
         private_data: dict[str, Any] | None = None,
     ) -> None:
         if not isinstance(card_template_id, str) or not card_template_id.strip():
-            raise ValueError("Card requires a non-empty card_template_id.")
+            raise ValueError("TemplateCard requires a non-empty card_template_id.")
         if not isinstance(out_track_id, str) or not out_track_id.strip():
-            raise ValueError("Card requires a non-empty out_track_id.")
+            raise ValueError("TemplateCard requires a non-empty out_track_id.")
         super().__init__(
             card_template_id=card_template_id.strip(),
             out_track_id=out_track_id.strip(),
@@ -203,7 +203,7 @@ class Card(MessageSegment):
 
 
 class Link(MessageSegment):
-    """链接消息段（不支持 @人）。"""
+    """A standalone link."""
 
     kind = "link"
 
@@ -217,13 +217,11 @@ class Link(MessageSegment):
     ) -> None:
         if not text or not title or not message_url:
             raise ValueError("Link requires non-empty text, title and message_url.")
-        super().__init__(
-            text=text, title=title, message_url=message_url, pic_url=pic_url
-        )
+        super().__init__(text=text, title=title, message_url=message_url, pic_url=pic_url)
 
 
 class ActionCard(MessageSegment):
-    """整体跳转或独立跳转的 actionCard 消息段（不支持 @人）。"""
+    """An action card with one link or independent buttons."""
 
     kind = "action_card"
 
@@ -240,14 +238,19 @@ class ActionCard(MessageSegment):
         if not title or not text:
             raise ValueError("ActionCard requires non-empty title and text.")
         whole = single_title is not None or single_url is not None
-        if whole and buttons:
-            raise ValueError(
-                "ActionCard takes either single_title/single_url or buttons."
-            )
+        if whole and buttons is not None:
+            raise ValueError("ActionCard takes either single_title/single_url or buttons.")
         if whole and not (single_title and single_url):
             raise ValueError("ActionCard single jump requires title and URL.")
         if not whole and not buttons:
             raise ValueError("ActionCard requires single jump or buttons.")
+        if buttons and any(
+            not isinstance(button, (tuple, list))
+            or len(button) != 2
+            or not all(isinstance(item, str) and item.strip() for item in button)
+            for button in buttons
+        ):
+            raise ValueError("Each button requires a title and URL.")
         if btn_orientation not in ("0", "1"):
             raise ValueError("btn_orientation must be '0' or '1'.")
         super().__init__(
@@ -255,35 +258,37 @@ class ActionCard(MessageSegment):
             text=text,
             single_title=single_title,
             single_url=single_url,
-            buttons=[
-                {"title": button_title, "actionURL": action_url}
-                for button_title, action_url in (buttons or ())
-            ],
+            buttons=list(buttons) if buttons else None,
             btn_orientation=btn_orientation,
         )
 
+    def to_payload(self) -> dict[str, Any]:
+        payload = {"title": self.data["title"], "text": self.data["text"]}
+        if self.data["buttons"]:
+            payload["btnOrientation"] = self.data["btn_orientation"]
+            payload["btns"] = [{"title": title, "actionURL": url} for title, url in self.data["buttons"]]
+        else:
+            payload["singleTitle"] = self.data["single_title"]
+            payload["singleURL"] = self.data["single_url"]
+        return payload
+
 
 class FeedCard(MessageSegment):
-    """feedCard 消息段（不支持 @人）。"""
+    """A standalone feed card."""
 
     kind = "feed_card"
 
     def __init__(self, links: Sequence[dict[str, str]]) -> None:
         if not links or not all(
-            isinstance(item, dict)
-            and item.get("title")
-            and item.get("messageURL")
-            and item.get("picURL")
+            isinstance(item, dict) and item.get("title") and item.get("messageURL") and item.get("picURL")
             for item in links
         ):
-            raise ValueError(
-                "FeedCard requires links with title, messageURL and picURL."
-            )
+            raise ValueError("FeedCard requires links with title, messageURL and picURL.")
         super().__init__(links=[dict(item) for item in links])
 
 
 class Empty(MessageSegment):
-    """空消息段：回复 `{"msgtype": "empty"}`，不产生可见消息。"""
+    """A reply that produces no visible message."""
 
     kind = "empty"
 
@@ -299,8 +304,8 @@ class Attachment(MessageSegment):
 
     @property
     def size(self) -> int | None:
-        val = self.data.get("size")
-        return int(val) if isinstance(val, int) else None
+        value = self.data.get("size")
+        return value if type(value) is int else None
 
 
 class Image(Attachment):
@@ -308,9 +313,7 @@ class Image(Attachment):
 
     @property
     def is_outbound(self) -> bool:
-        return any(
-            self.data.get(k) is not None for k in ("content", "path", "media_id", "url")
-        )
+        return any(self.data.get(k) is not None for k in ("content", "path", "media_id", "url"))
 
 
 class File(Attachment):
@@ -318,9 +321,7 @@ class File(Attachment):
 
     @property
     def is_outbound(self) -> bool:
-        return any(
-            self.data.get(k) is not None for k in ("content", "path", "media_id")
-        )
+        return any(self.data.get(k) is not None for k in ("content", "path", "media_id"))
 
 
 class Audio(Attachment):
@@ -341,7 +342,7 @@ SEGMENT_TYPES = {
         Text,
         Markdown,
         At,
-        Card,
+        TemplateCard,
         Link,
         ActionCard,
         FeedCard,
@@ -365,7 +366,7 @@ class Message(BaseMessage[MessageSegment]):
         yield Text(msg)
 
     @classmethod
-    def from_callback(cls, callback: RobotCallback) -> "Message":
+    def from_callback(cls, callback: RobotMessageCallback) -> "Message":
         if callback.is_overflow:
             return cls()
 
@@ -380,9 +381,7 @@ class Message(BaseMessage[MessageSegment]):
                 segments.append(At(user_id=user_id))
 
         if callback.msgtype == "text":
-            text = _BOT_MENTION_PREFIX.sub(
-                "", callback.text.get("content", ""), count=1
-            )
+            text = _BOT_MENTION_PREFIX.sub("", callback.text.get("content", ""), count=1)
             segments.append(Text(text.lstrip() if group else text))
             return segments
 
@@ -396,13 +395,9 @@ class Message(BaseMessage[MessageSegment]):
                 if not isinstance(item, dict):
                     continue
                 if isinstance(text := item.get("text"), str):
-                    segments.append(
-                        Text(text.lstrip() if group and first_text else text)
-                    )
+                    segments.append(Text(text.lstrip() if group and first_text else text))
                     first_text = False
-                elif code := item.get("downloadCode") or item.get(
-                    "pictureDownloadCode"
-                ):
+                elif code := item.get("downloadCode") or item.get("pictureDownloadCode"):
                     segments.append(Image(download_code=code))
                 else:
                     segments.append(Unknown(content=item))
@@ -416,8 +411,7 @@ class Message(BaseMessage[MessageSegment]):
         }.get(callback.msgtype):
             segments.append(
                 segment(
-                    download_code=content.get("downloadCode")
-                    or content.get("pictureDownloadCode"),
+                    download_code=content.get("downloadCode") or content.get("pictureDownloadCode"),
                     name=content.get("fileName"),
                     size=content.get("fileSize"),
                     duration=content.get("duration"),

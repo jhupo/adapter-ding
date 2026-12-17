@@ -8,7 +8,7 @@ from nonebot.utils import logger_wrapper
 log = logger_wrapper("dingtalk")
 
 
-class DedupeRing:
+class DeduplicationCache:
     """Bounded first-seen TTL deduplication set for Stream callback messages."""
 
     def __init__(self, *, capacity: int = 2048, ttl: float = 600.0) -> None:
@@ -16,7 +16,7 @@ class DedupeRing:
         self._ttl = ttl
         self._entries: OrderedDict[str, float] = OrderedDict()
 
-    def seen_or_record(self, key: str) -> bool:
+    def check_and_record(self, key: str) -> bool:
         """Return True if key was already seen within TTL; otherwise record it."""
         now = time.monotonic()
         self._evict_expired(now)

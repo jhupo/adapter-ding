@@ -16,7 +16,7 @@ from nonebot.adapters.dingtalk import Adapter
 
 nonebot.init(driver="~httpx+~websockets")
 nonebot.get_driver().register_adapter(Adapter)
-# 在此加载项目的业务插件
+# Load application plugins here.
 nonebot.run()
 ```
 
@@ -44,7 +44,7 @@ async def reply(event: MessageEvent) -> None:
 
 `event.sender` 暴露调用人 ID、staffId、unionId、显示名与内外身份。群名取自 `event.conversation.name`。使用 `(bot.self_id, event.get_session_id())` 可以按机器人和用户会话聚合消息；需要按群聚合时使用 `(bot.self_id, event.conversation.id)`。
 
-消息段包括 `Text`、`Markdown`、`At`、`Card`、`Link`、`ActionCard`、`FeedCard`、`Empty`、`Image`、`File`、`Audio`、`Video`、`Unknown`，均可从 `nonebot.adapters.dingtalk.message` 导入。附件段的 `download_code`、`name`、`size` 携带平台给出的引用与元数据。
+消息段包括 `Text`、`Markdown`、`At`、`TemplateCard`、`Link`、`ActionCard`、`FeedCard`、`Empty`、`Image`、`File`、`Audio`、`Video`、`Unknown`，均可从 `nonebot.adapters.dingtalk.message` 导入。附件段的 `download_code`、`name`、`size` 携带平台给出的引用与元数据。
 
 会话回复（`bot.send`）支持文本、Markdown、@人、链接、actionCard、feedCard 与 empty；图片、文件等需要先上传再主动发送，适配器在回复里遇到出站媒体段时会自动走主动发送。`bot.send(event, message, at_sender=True)` 会追加 @发送者。`sessionWebhook` 缺失或过期时抛错，不回退主动发送。
 
@@ -79,7 +79,7 @@ from uuid import uuid4
 from nonebot.adapters.dingtalk import MessageSegment
 
 await matcher.send(
-    MessageSegment.card(
+    MessageSegment.template_card(
         "卡片模板 ID",
         uuid4().hex,
         card_data={"title": "维护通知", "detail": "周三 20:00 更新"},
@@ -121,12 +121,33 @@ await bot.update_template_card(event.out_track_id, {"title": "已处理"})
 ### 主动发送
 
 ```python
-receipt = await bot.send_group_message(
-    "openConversationId", "sampleText", {"content": "处理完成"}
-)
+receipt = await bot.send_group_message("openConversationId", "sampleText", {"content": "处理完成"})
 ```
 
 单聊使用 `bot.send_private_message(["staffId"], ...)`。批量单聊应检查回执中的 `invalidStaffIdList` 与 `flowControlledStaffIdList`，逐个判断无效或被限流的接收人，避免重发给已成功的成员。消息标识见 `processQueryKey`。[群聊发送](https://open.dingtalk.com/document/development/the-robot-sends-a-group-message) · [批量单聊](https://open.dingtalk.com/document/development/chatbots-send-one-on-one-chat-messages-in-batches)
+
+## 从 0.4.x 升级到 0.5.0
+
+本次直接更名，不提供旧名称别名。下表中的类名在各自原模块中替换。
+
+| 0.4.x | 0.5.0 |
+| --- | --- |
+| `BotInfo`、`bot.info`、`Bot(adapter, config=...)` | `BotConfig`、`bot.bot_config`、`Bot(adapter, bot_config=...)` |
+| `Card`、`MessageSegment.card()` | `TemplateCard`、`MessageSegment.template_card()`；段类型仍为 `card` |
+| `GROUP_MEMBER` | `INTERNAL`，判断同组织身份，私聊也可能满足 |
+| `ReplyRejected`、`StreamProtocolError` | `LegacyApiRejected`、`DingTalkProtocolError` |
+| `bot.access_token()` | `bot.get_access_token()` |
+| `bot.query_group_message_read()`、`bot.query_private_message_read()` | `bot.query_group_message_read_status()`、`bot.query_private_message_read_status()` |
+| `bot.get_file_url()`、`bot.download_file_to()` | `bot.get_file_download_url()`、`bot.download_file_to_path()`；相应的 `call_api` 名称和钩子过滤条件也要替换 |
+| `RobotCallback.sender()`、`TemplateCardCallback.conversation()` | `RobotMessageCallback.to_sender()`、`TemplateCardCallback.to_conversation()` |
+| `DedupeRing.seen_or_record()` | `DeduplicationCache.check_and_record()` |
+
+仅响应同组织的群消息时，使用 `on_type(GroupMessageEvent, permission=INTERNAL)`。不要对两个 NoneBot `Permission` 使用 `&`。
+
+- 单个收件人也要传 `['staffId']`。私聊、撤回和 DING 不接受字符串代替 ID 序列。
+- 文本、至多一段 Markdown 和提及可以组合。链接、卡片、空回复、出站文件或图片必须单独发送，不能再附加提及。
+- `ActionCard` 的按钮在段内保存为标题和 URL 对，单跳时为 `None`。如持久化了 0.4.x 的 `data`，升级前将非空 `buttons` 转为 `[(item["title"], item["actionURL"]) for item in buttons]`，单跳的空列表改为 `None`。平台请求体不变。
+- 下载未收到任何响应块时抛 `NetworkFailure`，不替换目标文件。`max_bytes=0` 表示不限制，负值无效；`chunk_size` 必须为正整数。
 
 ## BREAKING CHANGES（0.4.0）
 

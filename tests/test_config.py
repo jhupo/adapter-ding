@@ -1,4 +1,4 @@
-"""Tests for Config, BotConfig, DedupeRing, and driver checks."""
+"""Tests for Config, BotConfig, DeduplicationCache, and driver checks."""
 
 import json
 
@@ -10,7 +10,7 @@ import pytest
 import nonebot
 from nonebot.adapters.dingtalk import Adapter
 from nonebot.adapters.dingtalk.config import Config
-from nonebot.adapters.dingtalk.utils import DedupeRing
+from nonebot.adapters.dingtalk.utils import DeduplicationCache
 
 
 def test_credentials_from_project_or_environment(
@@ -36,35 +36,35 @@ def test_credentials_from_project_or_environment(
     assert read_bots(dingtalk_bots=[]) == []
 
 
-def test_dedupe_ring_capacity_and_ttl(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_deduplication_cache_capacity_and_ttl(monkeypatch: pytest.MonkeyPatch) -> None:
     now = 100.0
     monkeypatch.setattr("nonebot.adapters.dingtalk.utils.time.monotonic", lambda: now)
 
-    ring = DedupeRing(capacity=2, ttl=10.0)
-    assert ring.seen_or_record("m1") is False
-    assert ring.seen_or_record("m1") is True
-    assert ring.seen_or_record("m2") is False
-    assert ring.seen_or_record("m3") is False  # evicts the first recorded key
-    assert ring.seen_or_record("m1") is False
+    cache = DeduplicationCache(capacity=2, ttl=10.0)
+    assert cache.check_and_record("m1") is False
+    assert cache.check_and_record("m1") is True
+    assert cache.check_and_record("m2") is False
+    assert cache.check_and_record("m3") is False  # evicts the first recorded key
+    assert cache.check_and_record("m1") is False
 
     now += 15.0  # expire all
-    assert len(ring) == 0
-    assert ring.seen_or_record("m2") is False
+    assert len(cache) == 0
+    assert cache.check_and_record("m2") is False
 
 
 def test_duplicate_does_not_extend_expiry(monkeypatch: pytest.MonkeyPatch) -> None:
     now = 0
     monkeypatch.setattr("nonebot.adapters.dingtalk.utils.time.monotonic", lambda: now)
-    ring = DedupeRing(ttl=10)
-    assert not ring.seen_or_record("A")
+    cache = DeduplicationCache(ttl=10)
+    assert not cache.check_and_record("A")
     now = 5
-    assert not ring.seen_or_record("B")
+    assert not cache.check_and_record("B")
     now = 6
-    assert ring.seen_or_record("A")
+    assert cache.check_and_record("A")
     now = 10
-    assert len(ring) == 1
-    assert not ring.seen_or_record("A")
-    assert ring.seen_or_record("B")
+    assert len(cache) == 1
+    assert not cache.check_and_record("A")
+    assert cache.check_and_record("B")
 
 
 def test_adapter_requires_http_and_ws_mixins() -> None:

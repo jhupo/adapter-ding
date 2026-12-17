@@ -1,7 +1,4 @@
-"""钉钉 Stream 协议层：帧、headers、topic、握手、连接地址与 ACK。
-
-本模块只做纯协议处理，不含任何 I/O，也不依赖 NoneBot 事件。
-"""
+"""DingTalk Stream wire format and handshake helpers without I/O."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -13,7 +10,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from yarl import URL
 
-from nonebot.adapters.dingtalk.exception import StreamProtocolError
+from nonebot.adapters.dingtalk.exception import DingTalkProtocolError
 
 SPEC_VERSION = "1.0"
 OPEN_CONNECTION_PATH = "/v1.0/gateway/connections/open"
@@ -26,7 +23,7 @@ DEFAULT_STREAM_UA = f"nonebot-adapter-dingtalk/{_PACKAGE_VERSION}"
 
 
 class FrameType(StrEnum):
-    """钉钉 Stream 帧类型。"""
+    """Stream frame types."""
 
     SYSTEM = "SYSTEM"
     CALLBACK = "CALLBACK"
@@ -34,7 +31,7 @@ class FrameType(StrEnum):
 
 
 class StreamTopic(StrEnum):
-    """本适配器处理的钉钉 Stream topic。"""
+    """Topics handled by the adapter."""
 
     PING = "ping"
     DISCONNECT = "disconnect"
@@ -43,7 +40,7 @@ class StreamTopic(StrEnum):
 
 
 class StreamHeaders(BaseModel):
-    """钉钉 Stream 帧 headers。"""
+    """Incoming Stream headers."""
 
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
@@ -59,13 +56,13 @@ class StreamHeaders(BaseModel):
 
     @field_validator("topic", "content_type", "message_id", mode="before")
     @classmethod
-    def _blank_instead_of_none(cls, value: Any) -> Any:
+    def _normalize_null_header(cls, value: Any) -> Any:
         return "" if value is None else value
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
 class StreamFrame:
-    """解码后的钉钉 Stream 入站帧。"""
+    """A decoded inbound Stream frame."""
 
     type: str
     topic: str
@@ -77,7 +74,7 @@ class StreamFrame:
 
     @property
     def dedupe_key(self) -> str | None:
-        """由帧本身算出的幂等键，不依赖事件层。"""
+        """Build an idempotency key without parsing a NoneBot event."""
         if self.type == FrameType.EVENT:
             if self.headers.event_id:
                 return f"EVENT:{self.headers.event_id}"
@@ -90,13 +87,8 @@ class StreamFrame:
         msg_id = (self.data or {}).get("msgId") or self.message_id
         return f"{self.topic}:{msg_id}" if msg_id else None
 
-    def ack(self, *, code: int = 200, status: str | None = None) -> str:
-        """构造 ACK 报文。
-
-        - `SYSTEM/ping`：原样回传 data
-        - `EVENT`：`{"status": "SUCCESS"}`
-        - `CALLBACK`：空对象 `{}`（卡片回调不做内联更新）
-        """
+    def build_ack(self, *, code: int = 200, status: str | None = None) -> str:
+        """Echo ping data, confirm events and acknowledge callbacks without inline updates."""
         if self.type == FrameType.SYSTEM and self.topic == StreamTopic.PING:
             data = self.raw_data
         elif self.type == FrameType.EVENT:
@@ -117,14 +109,14 @@ class StreamFrame:
         )
 
 
-def handshake(
+def build_handshake_payload(
     client_id: str,
     client_secret: str,
     subscriptions: Sequence[dict[str, str]],
     *,
     local_ip: str | None = None,
 ) -> dict[str, Any]:
-    """构造 `/v1.0/gateway/connections/open` 握手体。"""
+    """Build the Stream handshake request body."""
     body: dict[str, Any] = {
         "clientId": client_id,
         "clientSecret": client_secret,
@@ -136,45 +128,43 @@ def handshake(
     return body
 
 
-def connection_url(raw: str | bytes) -> str:
-    """校验握手响应并拼出带一次性 ticket 的 WSS 地址。"""
+def parse_connection_url(raw: str | bytes) -> str:
+    """Validate the handshake response and attach the single-use ticket."""
     try:
         body = json.loads(raw)
     except (UnicodeDecodeError, ValueError, RecursionError) as exc:
-        raise StreamProtocolError("Invalid JSON in Stream handshake.") from exc
+        raise DingTalkProtocolError("Invalid JSON in Stream handshake.") from exc
     if not isinstance(body, dict):
-        raise StreamProtocolError("Stream handshake response is not a JSON object.")
+        raise DingTalkProtocolError("Stream handshake response is not a JSON object.")
     endpoint, ticket = body.get("endpoint"), body.get("ticket")
     if not isinstance(endpoint, str) or not isinstance(ticket, str) or not ticket:
-        raise StreamProtocolError("Stream handshake missing endpoint or ticket.")
+        raise DingTalkProtocolError("Stream handshake missing endpoint or ticket.")
     uri = URL(endpoint)
     if uri.scheme != "wss" or not uri.host or uri.user or uri.password:
-        raise StreamProtocolError(
-            f"Unsafe or invalid Stream WSS endpoint: {endpoint!r}"
-        )
+        raise DingTalkProtocolError(f"Unsafe or invalid Stream WSS endpoint: {endpoint!r}")
     return str(uri.update_query(ticket=ticket))
 
 
-def decode(raw: str | bytes) -> StreamFrame:
-    """把 WebSocket 文本/字节帧解码为 `StreamFrame`。"""
+def decode_frame(raw: str | bytes) -> StreamFrame:
+    """Decode a text or binary WebSocket frame."""
     try:
         payload = json.loads(raw)
     except (ValueError, RecursionError) as exc:
-        raise StreamProtocolError("Invalid Stream JSON frame.") from exc
+        raise DingTalkProtocolError("Invalid Stream JSON frame.") from exc
     if not isinstance(payload, dict):
-        raise StreamProtocolError("Stream frame root must be a JSON object.")
+        raise DingTalkProtocolError("Stream frame root must be a JSON object.")
 
     spec_version = payload.get("specVersion")
     if spec_version != SPEC_VERSION:
-        raise StreamProtocolError(f"Unsupported Stream specVersion: {spec_version!r}")
+        raise DingTalkProtocolError(f"Unsupported Stream specVersion: {spec_version!r}")
 
     raw_headers = payload.get("headers")
     if not isinstance(raw_headers, dict):
-        raise StreamProtocolError("Stream frame headers must be a JSON object.")
+        raise DingTalkProtocolError("Stream frame headers must be a JSON object.")
     try:
         headers = StreamHeaders.model_validate(raw_headers)
     except ValueError as exc:
-        raise StreamProtocolError("Invalid Stream frame headers.") from exc
+        raise DingTalkProtocolError("Invalid Stream frame headers.") from exc
 
     raw_data_field: Any = payload.get("data", "")
     if isinstance(raw_data_field, dict):

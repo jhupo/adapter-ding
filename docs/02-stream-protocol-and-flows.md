@@ -12,7 +12,7 @@
 - `EVENT`：ACK 的 `data` 为 `{"status": "SUCCESS"}`。
 - 未订阅的 topic：ACK `code=404`。
 
-Stream 帧超时 3s、卡片回调超时 2s，所以**先 ACK、再去重、最后分发**：ACK 成功后把幂等键写入 `DedupeRing`，已存在则丢弃；随后 `Adapter._dispatch` 解析事件并提交到 NoneBot 任务组。报文非法（JSON 损坏、`specVersion` 不支持、headers 非对象）直接丢弃且不 ACK；数据解析失败仍已 ACK，只记录日志。
+Stream 帧超时 3s、卡片回调超时 2s，所以**先 ACK、再去重、最后分发**：ACK 成功后把幂等键写入 `DeduplicationCache`，已存在则丢弃；随后 `Adapter._dispatch_frame` 解析事件并提交到 NoneBot 任务组。报文非法（JSON 损坏、`specVersion` 不支持、headers 非对象）直接丢弃且不 ACK；数据解析失败仍已 ACK，只记录日志。
 
 ## 去重键
 

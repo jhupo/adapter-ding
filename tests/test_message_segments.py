@@ -1,4 +1,4 @@
-"""消息段、from_callback 解析与 Bot.send 会话回复分派。"""
+"""Tests for message segments."""
 
 import json
 import time
@@ -11,13 +11,12 @@ from nonebot.adapters.dingtalk.internal.protocol import (
     SPEC_VERSION,
     FrameType,
     StreamTopic,
-    decode,
+    decode_frame,
 )
 from nonebot.adapters.dingtalk.message import (
     ActionCard,
     At,
     Audio,
-    Card,
     Empty,
     FeedCard,
     File,
@@ -26,21 +25,22 @@ from nonebot.adapters.dingtalk.message import (
     Markdown,
     Message,
     MessageSegment,
+    TemplateCard,
     Text,
     Unknown,
     Video,
 )
-from nonebot.adapters.dingtalk.models.robot import RobotCallback
+from nonebot.adapters.dingtalk.models.robot import RobotMessageCallback
 
 WEBHOOK = "https://oapi.dingtalk.com/robot/sendBySession?session=test"
 
 
-def _callback(data: dict[str, object]) -> RobotCallback:
-    return RobotCallback.model_validate(data)
+def _callback(data: dict[str, object]) -> RobotMessageCallback:
+    return RobotMessageCallback.model_validate(data)
 
 
 def _event(data: dict[str, object]) -> MessageEvent:
-    frame = decode(
+    frame = decode_frame(
         json.dumps(
             {
                 "specVersion": SPEC_VERSION,
@@ -93,12 +93,12 @@ def test_segment_constructors_and_validation() -> None:
     with pytest.raises(ValueError, match="title, messageURL and picURL"):
         MessageSegment.feed_card([{"title": "x"}])
     with pytest.raises(ValueError, match="card_template_id"):
-        MessageSegment.card("", "track")
+        MessageSegment.template_card("", "track")
 
 
 def test_card_segment_data() -> None:
-    card = MessageSegment.card("tpl", "track", card_data={"k": 1})
-    assert isinstance(card, Card)
+    card = MessageSegment.template_card("tpl", "track", card_data={"k": 1})
+    assert isinstance(card, TemplateCard)
     assert card.data == {
         "card_template_id": "tpl",
         "out_track_id": "track",
@@ -221,11 +221,7 @@ def test_from_callback_parses_rich_text_and_attachments() -> None:
     )
     assert isinstance(audio[0], Audio)
 
-    unknown = Message.from_callback(
-        _callback(
-            {"conversationType": "1", "msgtype": "interactiveCard", "content": {}}
-        )
-    )
+    unknown = Message.from_callback(_callback({"conversationType": "1", "msgtype": "interactiveCard", "content": {}}))
     assert isinstance(unknown[0], Unknown)
 
 
@@ -285,9 +281,7 @@ def test_inbound_event_exposes_new_callback_fields() -> None:
 
 @pytest.mark.anyio
 async def test_send_text_markdown_and_at(api_factory) -> None:
-    _adapter, bot, calls, _queue = api_factory(
-        [json_response(body={"errcode": 0}), json_response(body={"errcode": 0})]
-    )
+    _adapter, bot, calls, _queue = api_factory([json_response(body={"errcode": 0}), json_response(body={"errcode": 0})])
     event = _group_event()
     await bot.send(event, "pong")
     assert calls[0].json == {"msgtype": "text", "text": {"content": "pong"}}
@@ -356,21 +350,15 @@ async def test_send_link_action_card_feed_card_and_empty(api_factory) -> None:
 
     await bot.send(
         event,
-        ActionCard(
-            title="t", text="x", buttons=[("确认", "https://ok")], btn_orientation="1"
-        ),
+        ActionCard(title="t", text="x", buttons=[("确认", "https://ok")], btn_orientation="1"),
     )
-    assert calls[2].json["actionCard"]["btns"] == [
-        {"title": "确认", "actionURL": "https://ok"}
-    ]
+    assert calls[2].json["actionCard"]["btns"] == [{"title": "确认", "actionURL": "https://ok"}]
     assert calls[2].json["actionCard"]["btnOrientation"] == "1"
 
     await bot.send(event, Empty())
     assert calls[3].json == {"msgtype": "empty"}
 
-    feed = FeedCard(
-        links=[{"title": "t", "messageURL": "https://x", "picURL": "https://p"}]
-    )
+    feed = FeedCard(links=[{"title": "t", "messageURL": "https://x", "picURL": "https://p"}])
     _adapter, bot, calls, _queue = api_factory([json_response(body={"errcode": 0})])
     await bot.send(_group_event(), feed)
     assert calls[0].json == {
@@ -402,9 +390,7 @@ async def test_send_requires_a_live_session_webhook(api_factory) -> None:
     with pytest.raises(ValueError, match="no session webhook"):
         await bot.send(_group_event(sessionWebhook=None), "hi")
     with pytest.raises(ValueError, match="expired"):
-        await bot.send(
-            _group_event(sessionWebhookExpiredTime=int(time.time() * 1000) - 1000), "hi"
-        )
+        await bot.send(_group_event(sessionWebhookExpiredTime=int(time.time() * 1000) - 1000), "hi")
     other = _group_event()
     other.self_id = "other-bot"
     with pytest.raises(ValueError, match="different bot"):
@@ -428,7 +414,7 @@ async def test_send_delivers_card_through_template_card_endpoint(api_factory) ->
     )
     await bot.send(
         _group_event(),
-        MessageSegment.card("tpl-1", "track-1", card_data={"title": "公告"}),
+        MessageSegment.template_card("tpl-1", "track-1", card_data={"title": "公告"}),
     )
     assert calls[0].url.path == "/v1.0/card/instances/createAndDeliver"
     assert calls[0].json["openSpaceId"] == "dtv1.card//IM_GROUP.conv-1"
@@ -437,9 +423,7 @@ async def test_send_delivers_card_through_template_card_endpoint(api_factory) ->
 
     _adapter, bot, calls, _queue = api_factory([])
     with pytest.raises(ValueError, match="separate message"):
-        await bot.send(
-            _group_event(), Message([MessageSegment.card("tpl", "t"), Text("x")])
-        )
+        await bot.send(_group_event(), Message([MessageSegment.template_card("tpl", "t"), Text("x")]))
 
 
 @pytest.mark.anyio
@@ -458,3 +442,108 @@ async def test_send_delivers_outbound_media_proactively(api_factory) -> None:
         {"mediaId": "media-1", "fileName": "a.txt", "fileType": "txt"},
         ensure_ascii=False,
     )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "parts",
+    [
+        [Markdown("t", "body"), Link("t", "b", "https://example.test")],
+        [Text("body"), Empty()],
+        [Link("t", "b", "https://example.test"), At("u")],
+    ],
+)
+async def test_reject_lossy_replies(api_factory, parts):
+    _, bot, calls, _ = api_factory([])
+    with pytest.raises(ValueError, match="cannot be combined"):
+        await bot.send(_group_event(), Message(parts))
+    assert not calls
+
+
+@pytest.mark.anyio
+async def test_reply_normalization_and_mentions(api_factory):
+    _, bot, calls, _ = api_factory([json_response(body={"errcode": 0})] * 2)
+    event = _group_event()
+    original = Message("hi")
+    await bot.send(event, original, at_sender=True)
+    assert len(original) == 1
+    assert calls[0].json["at"] == {"atUserIds": ["staff-1"]}
+    await bot.send(event, Message.template("hello"))
+    assert calls[1].json["text"] == {"content": "hello"}
+    assert Message.template("{uid:at}").format(uid="user")[0].data["user_id"] == "user"
+    with pytest.raises(ValueError, match="cannot be combined"):
+        await bot.send(event, Empty(), at_sender=True)
+    with pytest.raises(TypeError, match="DingTalk message"):
+        await bot.send(event, object())
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"single_title": "go", "single_url": "https://one"},
+        {"buttons": [("first", "https://one"), ("second", "https://two")]},
+    ],
+)
+async def test_action_card_round_trip_and_proactive_payload(api_factory, options):
+    from nonebot.compat import type_validate_python
+
+    card = ActionCard("t", "body", **options)
+    serialized = json.dumps([{"type": card.type, "data": card.data}])
+    restored = type_validate_python(Message, json.loads(serialized))
+    _, bot, calls, _ = api_factory([json_response(body={"errcode": 0}), json_response(body={"processQueryKey": "q"})])
+    await bot.send(_group_event(), restored)
+    await bot.send_action_card(title="t", text="body", group_id="g", **options)
+    payload = calls[0].json["actionCard"]
+    assert json.loads(calls[1].json["msgParam"]) == payload
+    if "buttons" in options:
+        assert payload["btns"] == [
+            {"title": "first", "actionURL": "https://one"},
+            {"title": "second", "actionURL": "https://two"},
+        ]
+    else:
+        assert payload["singleURL"] == "https://one"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"buttons": []},
+        {"buttons": [("x", "y")], "single_url": "orphan"},
+        {"buttons": [{"title": "x", "actionURL": "y"}]},
+    ],
+)
+async def test_invalid_action_cards_fail_before_delivery(api_factory, options):
+    _, bot, calls, _ = api_factory([])
+    with pytest.raises(ValueError, match=r"ActionCard|button"):
+        await bot.send_action_card(title="t", text="body", group_id="g", **options)
+    assert not calls
+
+
+@pytest.mark.anyio
+async def test_organization_permissions_are_independent_of_conversation(api_factory):
+    from nonebot.adapters.dingtalk import EXTERNAL, GROUP, INTERNAL
+
+    _, bot, _, _ = api_factory([])
+    private = _group_event(conversationType="1", senderCorpId="ours", chatbotCorpId="ours")
+    external = _group_event(senderCorpId="theirs", chatbotCorpId="ours")
+    assert await INTERNAL(bot, private)
+    assert not await GROUP(bot, private)
+    assert await GROUP(bot, external)
+    assert await EXTERNAL(bot, external)
+    assert not await INTERNAL(bot, external)
+    assert not await INTERNAL(bot, _group_event())
+
+
+@pytest.mark.anyio
+async def test_matcher_template_uses_current_state(api_factory):
+    from nonebot.matcher import Matcher
+
+    _, bot, calls, _ = api_factory([json_response(body={"errcode": 0})])
+    matcher = Matcher()
+    matcher.state["recipient"] = "user-1"
+    with matcher.ensure_context(bot, _group_event()):
+        await matcher.send(Message.template("hello {recipient:at}"))
+    assert calls[0].json["at"] == {"atUserIds": ["user-1"]}
+    assert calls[0].json["text"] == {"content": "hello "}

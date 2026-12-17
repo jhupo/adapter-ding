@@ -1,18 +1,19 @@
-"""钉钉开放平台 HTTP 接口处理器的公共部分。"""
+"""Shared DingTalk HTTP request and response handling."""
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 import json
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
-from nonebot.drivers import Request
+from nonebot.drivers import Request, Response
 from yarl import URL
 
 from nonebot.adapters.dingtalk.exception import (
     ApiRejected,
+    DingTalkProtocolError,
+    LegacyApiRejected,
     NetworkFailure,
-    ReplyRejected,
-    StreamProtocolError,
+    parse_error_body,
 )
 
 if TYPE_CHECKING:
@@ -24,7 +25,7 @@ OLD_GATEWAY = "https://oapi.dingtalk.com"
 
 EndpointHandler = Callable[["Adapter", "Bot", dict[str, Any]], Awaitable[Any]]
 
-# 新网关在 HTTP 非 2xx 时返回的业务错误码。
+
 BUSINESS_CODES = frozenset(
     {
         "send.too.fast",
@@ -35,39 +36,56 @@ BUSINESS_CODES = frozenset(
 )
 
 
+def require_text_param(value: Any, label: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{label} must be a non-empty string.")
+    return value
+
+
+def encode_json_param(value: Any, label: str, limit: int) -> str:
+    if isinstance(value, str):
+        encoded = value
+    elif isinstance(value, dict):
+        encoded = json.dumps(value, ensure_ascii=False)
+    else:
+        raise ValueError(f"{label} must be a dict or a JSON string.")
+    if len(encoded.encode("utf-8")) > limit:
+        raise ValueError(f"{label} exceeds {limit} bytes.")
+    return encoded
+
+
 def ensure_dict(value: Any, label: str) -> dict[str, Any]:
     if not isinstance(value, dict):
-        raise StreamProtocolError(f"Invalid DingTalk {label} receipt.")
+        raise DingTalkProtocolError(f"Invalid DingTalk {label} receipt.")
     return value
 
 
 def require_text(receipt: dict[str, Any], key: str, label: str) -> str:
     value = receipt.get(key)
     if not isinstance(value, str) or not value.strip():
-        raise StreamProtocolError(f"DingTalk {label} receipt has no {key}.")
+        raise DingTalkProtocolError(f"DingTalk {label} receipt has no {key}.")
     return value
 
 
-def parse_errcode_receipt(response: Any, *, label: str) -> dict[str, Any]:
-    """校验旧网关 `oapi.dingtalk.com` 含整型 errcode 的 JSON 回执。"""
+def parse_errcode_receipt(response: Response, *, label: str) -> dict[str, Any]:
+    """Validate a legacy gateway receipt with an integer errcode."""
     if not 200 <= response.status_code < 300:
         raise NetworkFailure(f"DingTalk {label} failed (HTTP {response.status_code}).")
     try:
         receipt = json.loads(response.content or b"null")
     except (UnicodeDecodeError, ValueError) as exc:
-        raise StreamProtocolError(f"Invalid DingTalk {label} receipt.") from exc
-    if not isinstance(receipt, dict) or "errcode" not in receipt:
-        raise StreamProtocolError(f"Invalid DingTalk {label} receipt.")
+        raise DingTalkProtocolError(f"Invalid DingTalk {label} receipt.") from exc
+    if not isinstance(receipt, dict) or type(receipt.get("errcode")) is not int:
+        raise DingTalkProtocolError(f"Invalid DingTalk {label} receipt.")
     if receipt["errcode"] != 0:
-        raise ReplyRejected(int(receipt["errcode"]))
+        raise LegacyApiRejected(receipt["errcode"])
     return receipt
 
 
-def require_id_list(
-    value: Any, label: str, *, minimum: int = 1, maximum: int = 20
-) -> list[str]:
+def require_id_list(value: Any, label: str, *, minimum: int = 1, maximum: int = 20) -> list[str]:
     if (
-        not isinstance(value, (list, tuple))
+        not isinstance(value, Sequence)
+        or isinstance(value, str)
         or not minimum <= len(value) <= maximum
         or not all(isinstance(item, str) and item.strip() for item in value)
     ):
@@ -75,15 +93,20 @@ def require_id_list(
     return list(value)
 
 
-def _raise_for_error(path: str, response: Any) -> None:
-    try:
-        body = json.loads(response.content or b"{}")
-    except (UnicodeDecodeError, ValueError):
-        body = {}
-    code = body.get("code") if isinstance(body, dict) else None
+def validate_proactive_target(group_id: str | None, user_ids: Sequence[str] | None) -> dict[str, Any]:
+    if (group_id is None) == (user_ids is None):
+        raise ValueError("Specify exactly one of group_id or user_ids.")
+    if group_id is not None:
+        return {"openConversationId": require_text_param(group_id, "group_id")}
+    return {"userIds": require_id_list(user_ids, "user_ids")}
+
+
+def _raise_for_error(path: str, response: Response) -> None:
+    body = parse_error_body(response)
+    code = body.get("code")
     if isinstance(code, str) and code in BUSINESS_CODES:
         raise ApiRejected(code)
-    raise NetworkFailure.from_response(path, response)
+    raise NetworkFailure.from_error_body(path, response.status_code, body)
 
 
 async def request_json(
@@ -95,14 +118,11 @@ async def request_json(
     method: str = "POST",
     query: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """调用新网关 `api.dingtalk.com` 并返回 JSON 对象。"""
+    """Call the current gateway and require a JSON object response."""
     url = URL(f"{NEW_GATEWAY}{path}")
     if query:
-        # processQueryKey 等参数必须按 URLEncoding 编码，yarl 默认不编码 "/"。
-        encoded = "&".join(
-            f"{quote(key, safe='')}={quote(str(value), safe='')}"
-            for key, value in query.items()
-        )
+        # Encode slashes in processQueryKey; yarl leaves them unescaped by default.
+        encoded = "&".join(f"{quote(key, safe='')}={quote(str(value), safe='')}" for key, value in query.items())
         url = URL(f"{NEW_GATEWAY}{path}?{encoded}", encoded=True)
     headers = {"x-acs-dingtalk-access-token": token} if token else {}
     setup = Request(
@@ -118,5 +138,5 @@ async def request_json(
     try:
         result = json.loads(response.content or b"null")
     except (UnicodeDecodeError, ValueError) as exc:
-        raise StreamProtocolError(f"Invalid response from {path}.") from exc
+        raise DingTalkProtocolError(f"Invalid response from {path}.") from exc
     return ensure_dict(result, path)
